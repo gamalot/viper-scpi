@@ -6,12 +6,14 @@ and those are marked **Breaking**. Each release is tagged `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
 Fixes from a third full review. No source change is needed to upgrade, but
-some results change: input that was accepted wrongly is now `-102`, a
-replaced `*IDN?` now ends the reply like the built-in one, and
-`viper_scpi_init()` now returns `-102` for a `cfg.common` pattern that could
-never match. The context grows by 8 bytes; the library by about 0.6 KB
-(arm-none-eabi-gcc `-Os`).
+some results change, hence the minor version (`find_package()` asks for
+0.7): input that was accepted wrongly is now `-102`, a replaced `*IDN?` now
+ends the reply like the built-in one, and `viper_scpi_init()` now returns
+`-102` for a `cfg.common` pattern that could never match. The context
+grows by 8 bytes; the library by about 0.6 KB (arm-none-eabi-gcc `-Os`).
 
 ### Fixed
 
@@ -579,7 +581,8 @@ parsers (integers in several radixes, doubles, units, MIN/MAX/DEF, booleans,
 choices, strings, block data), IEEE 488.2 mandatory commands, the SCPI error
 queue with `SYSTem:ERRor?`, and the stream output model.
 
-[Unreleased]: https://github.com/gamalot/viper-scpi/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/gamalot/viper-scpi/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/gamalot/viper-scpi/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/gamalot/viper-scpi/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/gamalot/viper-scpi/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/gamalot/viper-scpi/compare/v0.6.0...v0.6.1

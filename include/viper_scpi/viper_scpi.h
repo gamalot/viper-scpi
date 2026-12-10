@@ -18,9 +18,9 @@ extern "C" {
 
 /* Library version; CMakeLists.txt checks that project(VERSION) matches. */
 #define VIPER_SCPI_VERSION_MAJOR 0
-#define VIPER_SCPI_VERSION_MINOR 6
-#define VIPER_SCPI_VERSION_PATCH 3
-#define VIPER_SCPI_VERSION_STRING "0.6.3"
+#define VIPER_SCPI_VERSION_MINOR 7
+#define VIPER_SCPI_VERSION_PATCH 0
+#define VIPER_SCPI_VERSION_STRING "0.7.0"
 
 /* ---- Core ---------------------------------------------------------- */
 

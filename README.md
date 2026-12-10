@@ -583,7 +583,7 @@ target_link_libraries(firmware PRIVATE viper_scpi::viper_scpi)
 ```
 
 or install it (`cmake --install build --prefix <dir>`) and use
-`find_package(viper_scpi 0.6 REQUIRED)` with the same target name. While the
+`find_package(viper_scpi 0.7 REQUIRED)` with the same target name. While the
 major version is 0 the package accepts only a request for its own minor
 version.
 
