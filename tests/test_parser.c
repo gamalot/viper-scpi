@@ -255,7 +255,7 @@ static void test_mnemonic_too_long(void)
 
 static void test_buffer_overrun(void)
 {
-    char big[VIPER_SCPI_BUFFER_SIZE + 40];
+    char big[(VIPER_SCPI_BUFFER_SIZE) + 40];
 
     fx_setup();
     memset(big, 'A', sizeof big - 1);
@@ -263,10 +263,10 @@ static void test_buffer_overrun(void)
 
     /* Exactly BUFFER_SIZE bytes still fits. */
     memcpy(big, "NAME ", 5);
-    big[VIPER_SCPI_BUFFER_SIZE] = '\0';
+    big[(VIPER_SCPI_BUFFER_SIZE)] = '\0';
     big[5] = '"';
-    memset(big + 6, 'x', VIPER_SCPI_BUFFER_SIZE - 7);
-    big[VIPER_SCPI_BUFFER_SIZE - 1] = '"';
+    memset(big + 6, 'x', (VIPER_SCPI_BUFFER_SIZE) - 7);
+    big[(VIPER_SCPI_BUFFER_SIZE) - 1] = '"';
     fx_send(big);
     CHECK_INT(viper_scpi_error_count(&g_ctx), 1); /* name too long for the fixture, not overrun */
     CHECK_INT(viper_scpi_error_pop(&g_ctx), -222);
@@ -286,7 +286,7 @@ static void test_buffer_overrun(void)
 
 static void test_overrun_via_end_of_message(void)
 {
-    char big[VIPER_SCPI_BUFFER_SIZE + 10];
+    char big[(VIPER_SCPI_BUFFER_SIZE) + 10];
 
     fx_setup();
     memset(big, 'A', sizeof big);

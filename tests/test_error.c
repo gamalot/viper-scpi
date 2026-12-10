@@ -20,11 +20,11 @@ static void test_queue_overflow(void)
     int i;
 
     fx_setup();
-    for (i = 0; i < VIPER_SCPI_ERROR_QUEUE_SIZE + 3; i++) {
+    for (i = 0; i < (VIPER_SCPI_ERROR_QUEUE_SIZE) + 3; i++) {
         viper_scpi_error_push(&g_ctx, -101 - i);
     }
     CHECK_INT(viper_scpi_error_count(&g_ctx), VIPER_SCPI_ERROR_QUEUE_SIZE);
-    for (i = 0; i < VIPER_SCPI_ERROR_QUEUE_SIZE - 1; i++) {
+    for (i = 0; i < (VIPER_SCPI_ERROR_QUEUE_SIZE) - 1; i++) {
         CHECK_INT(viper_scpi_error_pop(&g_ctx), -101 - i);
     }
     CHECK_INT(viper_scpi_error_pop(&g_ctx), -350);   /* last slot replaced */
@@ -36,7 +36,7 @@ static void test_queue_wraparound(void)
     int i;
 
     fx_setup();
-    for (i = 0; i < 3 * VIPER_SCPI_ERROR_QUEUE_SIZE; i++) {
+    for (i = 0; i < 3 * (VIPER_SCPI_ERROR_QUEUE_SIZE); i++) {
         viper_scpi_error_push(&g_ctx, -101 - (i % 50));
         CHECK_INT(viper_scpi_error_pop(&g_ctx), -101 - (i % 50));
     }
@@ -202,10 +202,10 @@ static void test_error_info(void)
     CHECK_INT(viper_scpi_error_pop_info(&dev, NULL), 0);
 
     /* Overflow: the last slot becomes -350 and loses its detail. */
-    for (int i = 0; i < VIPER_SCPI_ERROR_QUEUE_SIZE + 2; i++) {
+    for (int i = 0; i < (VIPER_SCPI_ERROR_QUEUE_SIZE) + 2; i++) {
         viper_scpi_error_push_info(&dev, -200, "lost");
     }
-    for (int i = 0; i < VIPER_SCPI_ERROR_QUEUE_SIZE - 1; i++) {
+    for (int i = 0; i < (VIPER_SCPI_ERROR_QUEUE_SIZE) - 1; i++) {
         CHECK_INT(viper_scpi_error_pop_info(&dev, &info), -200);
         CHECK_STR(info, "lost");
     }
@@ -221,7 +221,7 @@ static void test_error_info(void)
 static void test_overflow_sets_dde(void)
 {
     fx_setup();
-    for (int i = 0; i < VIPER_SCPI_ERROR_QUEUE_SIZE; i++) {
+    for (int i = 0; i < (VIPER_SCPI_ERROR_QUEUE_SIZE); i++) {
         viper_scpi_error_push(&g_ctx, -113);
     }
     fx_send("*ESR?");
@@ -362,6 +362,75 @@ static void test_fail_twice(void)
     }
 }
 
+/* A callback that pops an older entry after viper_scpi_fail(): the failed
+ * code is still recognised as queued, not queued a second time. */
+static viper_scpi_result_t cb_fail_then_pop(viper_scpi_context_t *ctx)
+{
+    viper_scpi_result_t r = viper_scpi_fail(ctx, -222, "after the pop");
+    (void)viper_scpi_error_pop(ctx);
+    return r;
+}
+
+static void test_fail_then_pop(void)
+{
+    static const viper_scpi_node_t root[] = {
+        { "POP", cb_fail_then_pop, NULL },
+        VIPER_SCPI_NODE_END
+    };
+    static const viper_scpi_config_t cfg = { .root = root };
+    viper_scpi_context_t c;
+    const char *info;
+
+    (void)viper_scpi_init(&c, &cfg);
+    viper_scpi_error_push(&c, -100);
+    viper_scpi_error_push(&c, -101);
+    viper_scpi_input_buffer(&c, "POP\n", 4);       /* pops -100 */
+    CHECK_INT(viper_scpi_error_pop(&c), -101);
+    CHECK_INT(viper_scpi_error_pop_info(&c, &info), -222);
+    CHECK_STR(info, "after the pop");
+    CHECK_INT(viper_scpi_error_count(&c), 0);
+}
+
+/* The event classes have their SCPI-99 texts. */
+static void test_event_texts(void)
+{
+    CHECK_STR(viper_scpi_error_message(-500), "Power on");
+    CHECK_STR(viper_scpi_error_message(-600), "User request");
+    CHECK_STR(viper_scpi_error_message(-700), "Request control");
+    CHECK_STR(viper_scpi_error_message(-800), "Operation complete");
+}
+
+static size_t sink_write(void *user, const char *data, size_t len)
+{
+    (void)user;
+    (void)data;
+    return len;
+}
+
+/* Every entry reported by the suspended message, and the queue overflows:
+ * the newest entry, reported already, becomes -350 and stays. */
+static void test_overflow_when_all_reported(void)
+{
+    static const viper_scpi_config_t cfg = { .write = sink_write };
+    static const char msg[] = "SYST:ERR?;ERR?;ERR?;ERR?;ERR?;ERR?;ERR?;ERR?;*WAI\n";
+    viper_scpi_context_t c;
+
+    CHECK_INT(VIPER_SCPI_ERROR_QUEUE_SIZE, 8);       /* msg reads 8 entries */
+    (void)viper_scpi_init(&c, &cfg);
+    for (int i = 0; i < 8; i++) {
+        viper_scpi_error_push(&c, -200 - i);
+    }
+    viper_scpi_op_begin(&c);
+    viper_scpi_input_buffer(&c, msg, sizeof msg - 1);
+    CHECK_INT(viper_scpi_error_count(&c), 0);
+    viper_scpi_error_push(&c, -100);
+    CHECK_INT(viper_scpi_error_count(&c), 1);
+    viper_scpi_op_end(&c);
+    viper_scpi_poll(&c);
+    CHECK_INT(viper_scpi_error_count(&c), 1);
+    CHECK_INT(viper_scpi_error_pop(&c), -350);
+}
+
 /* A query that clears what it reports clears it only once its reply was
  * written: if the reply is cut short (-321), the data stays readable. */
 static size_t s_short_budget;
@@ -462,5 +531,8 @@ int main(void)
     test_fail_twice();
     test_failed_reply_keeps_data();
     test_cls_hook_raises_new_request();
+    test_fail_then_pop();
+    test_event_texts();
+    test_overflow_when_all_reported();
     return test_summary("test_error");
 }

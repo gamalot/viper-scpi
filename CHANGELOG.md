@@ -6,6 +6,80 @@ and those are marked **Breaking**. Each release is tagged `vX.Y.Z`.
 
 ## [Unreleased]
 
+Fixes from a third full review. No source change is needed to upgrade, but
+some results change: input that was accepted wrongly is now `-102`, a
+replaced `*IDN?` now ends the reply like the built-in one, and
+`viper_scpi_init()` now returns `-102` for a `cfg.common` pattern that could
+never match. The context grows by 8 bytes; the library by about 0.6 KB
+(arm-none-eabi-gcc `-Os`).
+
+### Fixed
+
+- `viper_scpi_init()` took hours on a tree whose lists lead back to an
+  earlier list (a cycle), since 0.6.3: it checked each list once per way to
+  reach it. Each list is now checked once on each path.
+- `SYSTem:ERRor?`, `*ESR?` and `STATus:...:EVENt?` lost what they reported
+  when a later query of the same message overflowed the reply (-321), which
+  drops the whole reply, or when a device clear dropped it. Error entries now
+  leave the queue only when the reply is complete, and cleared register bits
+  are set again if the reply is dropped. Within a message, each
+  `SYSTem:ERRor?` still reports the next entry, and `SYSTem:ERRor:COUNt?`,
+  EAV and `viper_scpi_error_count()` leave out the reported ones.
+- A stream handler that called `viper_scpi_device_clear()` in ABORT got ABORT
+  again, without end if it cleared each time; one that cleared once had the
+  old command header run again as a new message.
+- A stream handler that cleared the device in BEGIN or DATA, in the
+  message-exchange model, left the rest of the declared block expected: the
+  next message was swallowed as block data. The rest of the bytes of that
+  input call are dropped now, and the next call starts a new message (the
+  stream model still drops the rest of the message, as its sender knows
+  nothing of the clear).
+- `viper_scpi_device_clear()` from a command callback (or a deferred one
+  when resumed) left the rest of the message to run and the reply readable,
+  including what the callback wrote after the clear. The message now ends
+  there and that output is dropped. `viper_scpi_input_discard()` from a
+  command callback no longer ends the running message.
+- Configuration limits given as expressions with operators weaker than a
+  comparison (`?:`, `|`) were not parenthesised in six comparisons and the
+  range checks of `scpi_config.h`, against what that header says. CI now
+  builds with such values.
+- A unit table's own `split()` returning a very large multiplier overflowed a
+  stack buffer while the number was converted. The multiplier is now
+  clamped (beyond 10^±3000 every double is 0 or infinity anyway).
+- The parameters before a streamed block were checked more loosely than in a
+  buffered line: `,#9...`, a missing `,` before the block and a parameter
+  too many were accepted. They follow the same rules now (-102, -108), and
+  the block is then skipped without a handler call instead of falling back to
+  the line buffer (-363 for a large block). Text after a streamed block
+  other than `,<parameter>` is -102, as in a buffered line, not -108.
+- A block that did not start a parameter (`a #13x,y`) was read as text, and
+  a `,` inside its bytes split parameters. It is -102 now.
+- CR and NUL inside a block header (`#1\r5abcde`) were deleted, joining the
+  digits around them into a different length. White space now ends the
+  header; only white space up to the message end still counts as a message
+  that ended inside the header (`#1\r\n`, -161).
+- An `*IDN?` replaced through `cfg.common` did not end the reply: a later
+  query of the same message was answered instead of -440.
+- `viper_scpi_serial_poll()` and `viper_scpi_status_byte()` called while a
+  callback runs reported MAV for a reply that cannot be read yet (`*STB?`
+  still counts it, as IEEE 488.2 sees the output queue).
+- A callback that popped an older error after `viper_scpi_fail()` and then
+  returned the failed code had it queued twice.
+- An unclosed parenthesis in a parameter swallowed the rest of the command's
+  parameters without an error. It is -102 now.
+- `cfg.common` patterns with brackets, a `#` suffix or a `:` passed
+  `viper_scpi_init()` but could never match. `viper_scpi_init()` returns
+  -102 for them now.
+- `-500`, `-600`, `-700` and `-800` read as "Device-specific error"; they
+  have their SCPI-99 texts now ("Power on", "User request", "Request
+  control", "Operation complete").
+
+### Changed
+
+- The input-discard documentation says that a message whose first command
+  streams a block is executing from the end of the block's length on, so it
+  has already ended an unread reply (-410) before the data arrives.
+
 ## [0.6.3] - 2026-11-03
 
 No source change is needed to upgrade from 0.6.2. One result changes: if a

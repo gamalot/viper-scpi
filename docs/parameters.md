@@ -184,7 +184,8 @@ for larger uploads see [Large data](large-data.md).
 A parenthesised parameter (IEEE 488.2 7.7.7 expression data), such as the SCPI
 channel list `(@1,3:5)`, is one parameter: commas inside parentheses do not
 separate parameters. Read it with `viper_scpi_param_raw()` and parse the list
-yourself; `ROUT:CLOS (@1,2,3),5` has two parameters.
+yourself; `ROUT:CLOS (@1,2,3),5` has two parameters. A parenthesis left open
+at the end of the command is -102.
 
 ## Writing responses
 

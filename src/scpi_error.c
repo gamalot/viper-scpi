@@ -31,6 +31,11 @@ static const struct {
     { VIPER_SCPI_RES_ERR_QUERY_INTERRUPTED, "Query INTERRUPTED" },
     { VIPER_SCPI_RES_ERR_QUERY_UNTERMINATED, "Query UNTERMINATED" },
     { VIPER_SCPI_RES_ERR_QUERY_INDEFINITE, "Query UNTERMINATED after indefinite response" },
+    /* SCPI-99 21.8: the event classes, as their ESR bits name them. */
+    { -500, "Power on" },
+    { -600, "User request" },
+    { -700, "Request control" },
+    { -800, "Operation complete" },
 };
 
 const char *viper_scpi_error_message(viper_scpi_result_t code)
@@ -108,9 +113,13 @@ void viper_scpi_error_push_info(viper_scpi_context_t *ctx, viper_scpi_result_t c
     }
     ctx->esr = (uint8_t)(ctx->esr | esr_bit_for(code)); /* SRQ: updated below */
 
-    if (ctx->err_count >= VIPER_SCPI_ERROR_QUEUE_SIZE) {
-        /* Queue full: the newest entry becomes "Queue overflow". */
+    if (ctx->err_count >= (VIPER_SCPI_ERROR_QUEUE_SIZE)) {
+        /* Queue full: the newest entry becomes "Queue overflow" -- one that
+         * SYSTem:ERRor? reported already, too: -350 stays. */
         size_t last = err_slot(ctx, (size_t)ctx->err_count - 1u);
+        if (ctx->err_taken == ctx->err_count) {
+            ctx->err_taken--;
+        }
         ctx->err_queue[last] = VIPER_SCPI_RES_ERR_QUEUE_OVERFLOW;
         ctx->err_info[last] = NULL;
         ctx->esr = (uint8_t)(ctx->esr | VIPER_SCPI_ESR_DDE); /* -350 is a -3xx error */
@@ -156,21 +165,33 @@ void viper_scpi_queue_result(viper_scpi_context_t *ctx, viper_scpi_result_t res)
 
 viper_scpi_result_t viper_scpi_error_pop_info(viper_scpi_context_t *ctx, const char **info)
 {
-    viper_scpi_result_t code;
+    size_t taken = ctx->err_taken;
+    size_t slot = err_slot(ctx, taken); /* the oldest entry not reported yet */
+    viper_scpi_result_t code = 0;
+    const char *detail = NULL;
 
+    if (taken < ctx->err_count) {
+        code = ctx->err_queue[slot];
+        detail = ctx->err_info[slot];
+        /* The reported entries before it move up one slot, into its place. */
+        while (slot != ctx->err_head) {
+            size_t from = (slot == 0 ? (size_t)(VIPER_SCPI_ERROR_QUEUE_SIZE) : slot) - 1u;
+            ctx->err_queue[slot] = ctx->err_queue[from];
+            ctx->err_info[slot] = ctx->err_info[from];
+            slot = from;
+        }
+        ctx->err_head = (uint8_t)err_slot(ctx, 1);
+        ctx->err_count--;
+        if (ctx->fail_from > taken + 1u) {
+            /* A callback's viper_scpi_fail() entries (from index fail_from - 1)
+             * came after the removed one: they moved down one place. */
+            ctx->fail_from--;
+        }
+        viper_scpi_srq_update(ctx); /* EAV may fall */
+    }
     if (info != NULL) {
-        *info = NULL;
+        *info = detail;
     }
-    if (ctx->err_count == 0) {
-        return 0;
-    }
-    code = ctx->err_queue[ctx->err_head];
-    if (info != NULL) {
-        *info = ctx->err_info[ctx->err_head];
-    }
-    ctx->err_head = (uint8_t)err_slot(ctx, 1);
-    ctx->err_count--;
-    viper_scpi_srq_update(ctx); /* EAV may fall */
     return code;
 }
 
@@ -181,27 +202,46 @@ viper_scpi_result_t viper_scpi_error_pop(viper_scpi_context_t *ctx)
 
 size_t viper_scpi_error_count(const viper_scpi_context_t *ctx)
 {
-    return ctx->err_count;
+    return (size_t)ctx->err_count - ctx->err_taken;
 }
 
 void viper_scpi_error_clear(viper_scpi_context_t *ctx)
 {
     ctx->err_head = 0;
     ctx->err_count = 0;
+    ctx->err_taken = 0;
     viper_scpi_srq_update(ctx); /* EAV falls */
 }
 
-uint8_t viper_scpi_status_byte(const viper_scpi_context_t *ctx)
+void viper_scpi_reply_done(viper_scpi_context_t *ctx, bool delivered)
+{
+    if (delivered) {
+        /* The reported entries go. They were queued before any running
+         * callback's viper_scpi_fail() entries, which move down with them. */
+        ctx->err_head = (uint8_t)err_slot(ctx, ctx->err_taken);
+        ctx->err_count = (uint8_t)(ctx->err_count - ctx->err_taken);
+        if (ctx->fail_from != 0) {
+            ctx->fail_from = (uint16_t)(ctx->fail_from - ctx->err_taken);
+        }
+    } else {
+        ctx->esr = (uint8_t)(ctx->esr | ctx->esr_taken);
+        ctx->status[0].event = (uint16_t)(ctx->status[0].event | ctx->event_taken[0]);
+        ctx->status[1].event = (uint16_t)(ctx->status[1].event | ctx->event_taken[1]);
+    }
+    ctx->err_taken = 0;
+    ctx->esr_taken = 0;
+    ctx->event_taken[0] = 0;
+    ctx->event_taken[1] = 0;
+}
+
+uint8_t viper_scpi_stb(const viper_scpi_context_t *ctx, bool mav)
 {
     uint8_t stb = 0;
 
-    if (ctx->err_count > 0) {
+    if (ctx->err_count > ctx->err_taken) {
         stb |= VIPER_SCPI_STB_EAV;
     }
-    /* MAV: a complete reply waits to be read -- or, for *STB? itself, the
-     * running message has queued part of its reply (IEEE 488.2 sees the
-     * output queue). A suspended message's partial reply stays hidden. */
-    if (viper_scpi_output_pending(ctx) || (ctx->running && viper_scpi_output_queued(ctx))) {
+    if (mav) {
         stb |= VIPER_SCPI_STB_MAV;
     }
     if ((ctx->esr & ctx->ese) != 0) {
@@ -221,6 +261,15 @@ uint8_t viper_scpi_status_byte(const viper_scpi_context_t *ctx)
     return stb;
 }
 
+/* MAV: a complete reply waits to be read. One still being produced cannot
+ * be read yet (only *STB? itself reports it, as IEEE 488.2 sees the output
+ * queue): it must not raise a request, or show in a serial poll, that a
+ * later *WAI or -321 would leave unanswerable. */
+uint8_t viper_scpi_status_byte(const viper_scpi_context_t *ctx)
+{
+    return viper_scpi_stb(ctx, viper_scpi_output_pending(ctx));
+}
+
 void viper_scpi_srq_update(viper_scpi_context_t *ctx)
 {
     uint8_t stb;
@@ -235,12 +284,6 @@ void viper_scpi_srq_update(viper_scpi_context_t *ctx)
         return;
     }
     stb = viper_scpi_status_byte(ctx);
-
-    if (!viper_scpi_output_pending(ctx)) {
-        /* A reply still being produced cannot be read yet: it must not raise
-         * a request that a later *WAI or a -321 would leave unanswerable. */
-        stb = (uint8_t)(stb & ~VIPER_SCPI_STB_MAV);
-    }
     now = (stb & ctx->sre & ~VIPER_SCPI_STB_MSS) != 0;
     if (now && ctx->srq_prev == 0) {
         ctx->srq_new = 1;
@@ -292,18 +335,25 @@ static viper_scpi_result_t cmd_syst_err_next(viper_scpi_context_t *ctx)
 {
     viper_scpi_result_t code;
     const char *info;
+    bool any;
+    size_t slot;
     viper_scpi_result_t res = viper_scpi_expect(ctx, VIPER_SCPI_NO_FORM, 0);
 
     if (res != VIPER_SCPI_RES_OK) {
         return res;
     }
-    /* The oldest entry, removed only once its reply was written or queued. */
-    code = (ctx->err_count > 0) ? ctx->err_queue[ctx->err_head] : VIPER_SCPI_RES_OK;
-    info = (ctx->err_count > 0) ? ctx->err_info[ctx->err_head] : NULL;
+    /* The oldest entry not reported yet. It is removed once the reply is
+     * complete (viper_scpi_reply_done()): a reply dropped later, by a -321
+     * of a following query, leaves it for the next read. */
+    any = ctx->err_taken < ctx->err_count;
+    slot = err_slot(ctx, ctx->err_taken);
+    code = any ? ctx->err_queue[slot] : VIPER_SCPI_RES_OK;
+    info = any ? ctx->err_info[slot] : NULL;
     viper_scpi_result_int(ctx, code);
     viper_scpi_result_string_pair(ctx, viper_scpi_error_text(ctx, code), info);
-    if (viper_scpi_reply_ok(ctx)) {
-        (void)viper_scpi_error_pop(ctx);
+    if (any && viper_scpi_reply_ok(ctx)) {
+        ctx->err_taken++;
+        viper_scpi_srq_update(ctx); /* EAV may fall */
     }
     return VIPER_SCPI_RES_OK;
 }

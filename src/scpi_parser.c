@@ -429,6 +429,10 @@ static viper_scpi_result_t split_params(viper_scpi_context_t *ctx, const char *p
                     }
                 } else if (c == '"' || c == '\'') {
                     quote = c;
+                } else if (c == '#' && block_at(p, i, n) > 0) {
+                    /* A block that does not start a parameter ("a #13x,y"):
+                     * a ',' is missing. Its bytes are not text to split. */
+                    return VIPER_SCPI_RES_ERR_SYNTAX;
                 } else if (c == '(') {
                     depth++;
                 } else if (c == ')' && depth > 0) {
@@ -437,8 +441,8 @@ static viper_scpi_result_t split_params(viper_scpi_context_t *ctx, const char *p
                     break;
                 }
             }
-            if (quote != 0) {
-                return VIPER_SCPI_RES_ERR_SYNTAX; /* unterminated string */
+            if (quote != 0 || depth != 0) {
+                return VIPER_SCPI_RES_ERR_SYNTAX; /* unterminated string or expression */
             }
             te = i;
             while (te > ts && viper_scpi_is_space(p[te - 1])) {
@@ -458,7 +462,7 @@ static viper_scpi_result_t split_params(viper_scpi_context_t *ctx, const char *p
                 return VIPER_SCPI_RES_ERR_INVALID_BLOCK;
             }
         }
-        if (ctx->param_count >= VIPER_SCPI_MAX_PARAMS) {
+        if (ctx->param_count >= (VIPER_SCPI_MAX_PARAMS)) {
             return VIPER_SCPI_RES_ERR_PARAM_NOT_ALLOWED;
         }
         ctx->params[ctx->param_count].off = (uint16_t)(p + ts - ctx->buffer);
@@ -489,7 +493,7 @@ static viper_scpi_result_t split_params(viper_scpi_context_t *ctx, const char *p
  * matches. */
 static void suffix_push(viper_scpi_context_t *ctx, int32_t value)
 {
-    if (ctx->suffix_count < VIPER_SCPI_MAX_SUFFIXES) {
+    if (ctx->suffix_count < (VIPER_SCPI_MAX_SUFFIXES)) {
         ctx->suffix[ctx->suffix_count] = value;
     }
     if (ctx->suffix_count < UINT8_MAX) {
@@ -690,7 +694,7 @@ static viper_scpi_result_t resolve_header(viper_scpi_context_t *ctx, const char 
             if (i == st) {
                 return VIPER_SCPI_RES_ERR_SYNTAX; /* empty mnemonic */
             }
-            if (nseg >= VIPER_SCPI_MAX_RECURSION_DEPTH) {
+            if (nseg >= (VIPER_SCPI_MAX_RECURSION_DEPTH)) {
                 if (npre == 0 || (ctx->cfg->options & VIPER_SCPI_OPT_RELATIVE_FALLBACK) == 0) {
                     return VIPER_SCPI_RES_ERR_MNEMONIC_TOO_LONG;
                 }
@@ -886,14 +890,25 @@ static bool is_terminator(const viper_scpi_context_t *ctx, char c)
     return c == '\n' && !lf_separates(ctx);
 }
 
-/* Tells the handler a streamed block was cut short -- unless the handler is
- * running: it is the one clearing the device. */
-static void stream_abort(viper_scpi_context_t *ctx)
+/*
+ * Tells the handler a streamed block was cut short -- unless the handler is
+ * running: it is the one clearing the device. The handler may clear the
+ * device itself (then gets no second ABORT for it): returns false then, with
+ * the message gone and ctx->drop set to DROP_CLEARED.
+ */
+static bool stream_abort(viper_scpi_context_t *ctx)
 {
     if ((ctx->block_state == BLK_STREAM || ctx->block_state == BLK_TAIL) &&
         ctx->running != VIPER_SCPI_RUN_STREAM) {
+        ctx->running = VIPER_SCPI_RUN_STREAM;
         (void)ctx->stream(ctx, VIPER_SCPI_STREAM_ABORT, NULL, 0);
+        ctx->running = VIPER_SCPI_RUN_NONE;
+        if (!ctx->msg_started) {
+            ctx->drop = DROP_CLEARED;
+            return false;
+        }
     }
+    return true;
 }
 
 /*
@@ -993,8 +1008,9 @@ static void message_end(viper_scpi_context_t *ctx)
     ctx->line_has_output = 0;
     ctx->unit_has_output = 0;
     if (ctx->out_overflow) {
-        output_reset(ctx); /* -321 already queued; no partial reply */
+        output_reset(ctx); /* -321 already queued (or cleared); no partial reply */
     }
+    viper_scpi_reply_done(ctx, ctx->out_overflow == 0);
     ctx->msg_started = 0;
     ctx->length = 0;
     ctx->unit_start = 0;
@@ -1039,6 +1055,10 @@ static void run_line(viper_scpi_context_t *ctx)
             }
         }
         execute_unit(ctx, ctx->buffer + start, i - start);
+        if (!ctx->msg_started) {
+            ctx->running = VIPER_SCPI_RUN_NONE;
+            return; /* the callback cleared the device: the message is gone */
+        }
         if (!last_unit && ctx->buffer[i] == '\n') {
             /* VIPER_SCPI_OPT_EOM_MESSAGES: a new line starts at the root,
              * and may query again after *IDN? (its replies are joined). */
@@ -1103,7 +1123,10 @@ static void finish_line(viper_scpi_context_t *ctx)
     if (ctx->drop != DROP_CLEARED && (streaming(ctx) || ctx->skip_unit)) {
         if (ctx->block_state == BLK_STREAM || ctx->block_state == BLK_SKIP ||
             (ctx->skip_unit && block_cut(ctx))) {
-            stream_abort(ctx); /* EOM before the declared length */
+            if (!stream_abort(ctx)) { /* EOM before the declared length */
+                input_reset(ctx);     /* the handler cleared the device */
+                return;
+            }
             viper_scpi_error_push(ctx, VIPER_SCPI_RES_ERR_INVALID_BLOCK);
         }
         stream_unit_done(ctx, 0);
@@ -1149,7 +1172,7 @@ static void store(viper_scpi_context_t *ctx, char c)
     if (ctx->drop != DROP_NONE || ctx->skip_unit || ctx->wait != VIPER_SCPI_WAIT_NONE) {
         return;
     }
-    if (ctx->length >= VIPER_SCPI_BUFFER_SIZE) {
+    if (ctx->length >= (VIPER_SCPI_BUFFER_SIZE)) {
         ctx->drop = DROP_OVERRUN;
     } else {
         ctx->buffer[ctx->length++] = c;
@@ -1158,14 +1181,33 @@ static void store(viper_scpi_context_t *ctx, char c)
 
 /* ---- Public input API --------------------------------------------------------- */
 
-/* False if a pattern in @p list, or (with @p children) below it, is malformed:
- * nested or unclosed brackets, an empty mnemonic. Such a node never matches.
- * Levels deeper than resolve() goes are not checked. */
-static bool patterns_valid(const viper_scpi_node_t *list, bool children, unsigned depth)
+/* A node list on the path patterns_valid() is checking, innermost first. */
+typedef struct list_path_s {
+    const viper_scpi_node_t *list;
+    const struct list_path_s *up;
+} list_path_t;
+
+/*
+ * False if a pattern in @p list or below it is malformed: nested or unclosed
+ * brackets, an empty mnemonic. Such a node never matches. Levels deeper than
+ * resolve() goes are not checked, nor is a list again that is already on the
+ * path (a cyclic tree): each path is a chain of different lists, so a cycle
+ * costs no more than the lists in it.
+ */
+static bool patterns_valid(const viper_scpi_node_t *list, const list_path_t *up, unsigned depth)
 {
+    list_path_t here;
+
     if (list == NULL || depth > MAX_TREE_DEPTH) {
         return true;
     }
+    for (const list_path_t *a = up; a != NULL; a = a->up) {
+        if (a->list == list) {
+            return true;
+        }
+    }
+    here.list = list;
+    here.up = up;
     for (const viper_scpi_node_t *n = list; n->pattern != NULL; n++) {
         const char *p = n->pattern;
         viper_scpi_pattern_item_t it;
@@ -1173,9 +1215,28 @@ static bool patterns_valid(const viper_scpi_node_t *list, bool children, unsigne
 
         while ((r = viper_scpi_pattern_next(&p, &it)) == 1) {
         }
-        if (r != 0 || (children && !patterns_valid(n->children, true, depth + 1))) {
+        if (r != 0 || !patterns_valid(n->children, &here, depth + 1)) {
             return false;
         }
+    }
+    return true;
+}
+
+/* False if a common command pattern is not one plain mnemonic ("RCL",
+ * "DDT"): the name after '*' is compared with it as a whole, so brackets, a
+ * '#' suffix or a ':' would never match. */
+static bool common_valid(const viper_scpi_node_t *list)
+{
+    for (const viper_scpi_node_t *n = list; n != NULL && n->pattern != NULL; n++) {
+        const char *p = n->pattern;
+
+        do {
+            char c = *p;
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '_')) {
+                return false;
+            }
+        } while (*++p != '\0');
     }
     return true;
 }
@@ -1190,7 +1251,7 @@ viper_scpi_result_t viper_scpi_init_sized(viper_scpi_context_t *ctx,
     ctx->cfg = cfg;
     ctx->esr = VIPER_SCPI_ESR_PON; /* IEEE 488.2 11.5.1.1.2: power on */
     viper_scpi_status_preset(ctx);
-    if (!patterns_valid(cfg->root, true, 0) || !patterns_valid(cfg->common, false, 0)) {
+    if (!patterns_valid(cfg->root, NULL, 0) || !common_valid(cfg->common)) {
         return VIPER_SCPI_RES_ERR_SYNTAX; /* initialised; the bad node never matches */
     }
     return VIPER_SCPI_RES_OK;
@@ -1203,14 +1264,13 @@ viper_scpi_result_t (viper_scpi_init)(viper_scpi_context_t *ctx, const viper_scp
 
 void viper_scpi_input_discard(viper_scpi_context_t *ctx)
 {
-    if (ctx->wait != VIPER_SCPI_WAIT_NONE) {
+    if (ctx->wait != VIPER_SCPI_WAIT_NONE || ctx->running == VIPER_SCPI_RUN_UNITS) {
         /* The buffer holds the rest of a message being executed, not
          * partial input; only forget a message refused meanwhile. */
         framing_reset(ctx);
         return;
     }
-    stream_abort(ctx);
-    if (ctx->msg_started) {
+    if (stream_abort(ctx) && ctx->msg_started) {
         message_end(ctx); /* a streamed first command already ran */
     }
     input_reset(ctx);
@@ -1225,6 +1285,13 @@ void viper_scpi_device_clear(viper_scpi_context_t *ctx)
     ctx->opc_armed = 0;
     ctx->line_has_output = 0; /* the cleared reply gets no terminator */
     ctx->unit_has_output = 0;
+    /* The reply is dropped, also what a callback or handler that clears the
+     * device writes after this; message_begin() starts the next one. The
+     * data a query of the message cleared stays (viper_scpi_reply_done()). */
+    ctx->out_overflow = 1;
+    if (ctx->running == VIPER_SCPI_RUN_UNITS && ctx->msg_started) {
+        message_end(ctx); /* from a command callback: the rest does not run */
+    }
     viper_scpi_input_discard(ctx);
     ctx->prefix_count = 0;
     viper_scpi_output_discard(ctx);
@@ -1243,6 +1310,34 @@ static const viper_scpi_stream_node_t *find_stream_node(const viper_scpi_context
 }
 
 /*
+ * The parameters @p p[0..n) before a streamed block, split into ctx->params
+ * by the rules split_params() applies with the block as the last parameter:
+ * the block is the first one, or a ',' precedes it, and there is room for it.
+ */
+static viper_scpi_result_t stream_params(viper_scpi_context_t *ctx, const char *p, size_t n)
+{
+    viper_scpi_result_t res;
+
+    while (n > 0 && viper_scpi_is_space(p[n - 1])) {
+        n--;
+    }
+    if (n == 0) {
+        return VIPER_SCPI_RES_OK; /* the block is the first parameter */
+    }
+    if (p[n - 1] != ',') {
+        return VIPER_SCPI_RES_ERR_SYNTAX; /* "a #15...": a ',' is missing */
+    }
+    res = split_params(ctx, p, n - 1);
+    if (res == VIPER_SCPI_RES_OK && ctx->param_count == 0) {
+        res = VIPER_SCPI_RES_ERR_SYNTAX; /* ",#15...": an empty parameter */
+    }
+    if (res == VIPER_SCPI_RES_OK && ctx->param_count >= (VIPER_SCPI_MAX_PARAMS)) {
+        res = VIPER_SCPI_RES_ERR_PARAM_NOT_ALLOWED; /* no room for the block */
+    }
+    return res;
+}
+
+/*
  * The length of a definite block has just been read. If the block belongs to
  * the first command of the message and that command's node opted in to
  * streaming, resolve the command now -- before its data arrives -- and hand
@@ -1255,6 +1350,7 @@ static bool stream_start(viper_scpi_context_t *ctx)
     const char *s = ctx->buffer;
     size_t n = ctx->hash_pos;
     size_t hlen;
+    viper_scpi_result_t res;
 
     if (ctx->cfg->stream_nodes == NULL || ctx->unit_start != 0 || ctx->drop != DROP_NONE ||
         ctx->msg_started || ctx->wait != VIPER_SCPI_WAIT_NONE) {
@@ -1264,22 +1360,9 @@ static bool stream_start(viper_scpi_context_t *ctx)
     if (hlen == 0 || s[0] == '*') {
         return false;
     }
-    {
-        /* Parameters before the block: drop the ',' that precedes it. */
-        size_t pn = n;
-        while (pn > hlen && viper_scpi_is_space(s[pn - 1])) {
-            pn--;
-        }
-        if (pn > hlen && s[pn - 1] == ',') {
-            pn--;
-        }
-        ctx->param_count = 0;
-        ctx->is_query = 0;
-        message_begin(ctx); /* the first command of a message: no inherited path */
-        if (split_params(ctx, s + hlen, pn - hlen) != VIPER_SCPI_RES_OK) {
-            return false;
-        }
-    }
+    ctx->param_count = 0;
+    ctx->is_query = 0;
+    message_begin(ctx); /* the first command of a message: no inherited path */
     sn = (resolve_header(ctx, s, hlen, &node) == VIPER_SCPI_RES_OK)
              ? find_stream_node(ctx, node) : NULL;
     if (sn == NULL) {
@@ -1293,16 +1376,20 @@ static bool stream_start(viper_scpi_context_t *ctx)
     ctx->exec_pos = (uint16_t)((size_t)(s - ctx->buffer) + hlen); /* end of the header */
     ctx->unit_has_output = 0;
     ctx->stream = sn->handler;
-    ctx->block_state = BLK_STREAM;
+    ctx->block_state = BLK_SKIP;
+    res = stream_params(ctx, s + hlen, n - hlen);
 #if SIZE_MAX < 0xFFFFFFFFu
-    if (ctx->block_remaining > SIZE_MAX) {
-        /* 16-bit size_t: BEGIN could not report the length. */
-        viper_scpi_error_push(ctx, VIPER_SCPI_RES_ERR_OUT_OF_RANGE);
-        ctx->block_state = BLK_SKIP;
-    } else
+    if (res == VIPER_SCPI_RES_OK && ctx->block_remaining > SIZE_MAX) {
+        res = VIPER_SCPI_RES_ERR_OUT_OF_RANGE; /* 16-bit size_t: BEGIN could not report it */
+    }
 #endif
-    if (!stream_call(ctx, VIPER_SCPI_STREAM_BEGIN, NULL, (size_t)ctx->block_remaining)) {
-        ctx->block_state = BLK_SKIP;
+    if (res != VIPER_SCPI_RES_OK) {
+        viper_scpi_error_push(ctx, res); /* the block is skipped */
+    } else {
+        ctx->block_state = BLK_STREAM;
+        if (!stream_call(ctx, VIPER_SCPI_STREAM_BEGIN, NULL, (size_t)ctx->block_remaining)) {
+            ctx->block_state = BLK_SKIP;
+        }
     }
     if (ctx->block_remaining == 0) {
         block_done(ctx);
@@ -1325,10 +1412,13 @@ static void stream_data(viper_scpi_context_t *ctx, const char *p, size_t k)
 
 /*
  * A character after a streamed block. White space, then ';' or the message
- * end, complete the command; returns true for those. Anything else starts a
- * parameter that is not allowed: the handler gets ABORT, and the rest of the
- * unit is lexed like any other input (so strings and blocks in it cannot end
- * it early) but not kept. Returns false so that @p c itself is lexed too.
+ * end, complete the command; returns true for those. Anything else fails the
+ * command as split_params() would: ',' starts a parameter that is not
+ * allowed (-108), other text after the block is a syntax error (-102). The
+ * handler gets ABORT, and the rest of the unit is lexed like any other input
+ * (so strings and blocks in it cannot end it early) but not kept. Returns
+ * false so that @p c itself is lexed too -- unless the handler cleared the
+ * device in ABORT: @p c is dropped with the message then.
  */
 static bool stream_tail(viper_scpi_context_t *ctx, char c)
 {
@@ -1339,8 +1429,11 @@ static bool stream_tail(viper_scpi_context_t *ctx, char c)
     } else if (viper_scpi_is_space(c)) {
         ctx->last = c; /* a '#' after it starts a block, as in a stored line */
     } else {
-        stream_abort(ctx);
-        viper_scpi_error_push(ctx, VIPER_SCPI_RES_ERR_PARAM_NOT_ALLOWED);
+        if (!stream_abort(ctx)) {
+            return true;
+        }
+        viper_scpi_error_push(ctx, c == ',' ? VIPER_SCPI_RES_ERR_PARAM_NOT_ALLOWED
+                                            : VIPER_SCPI_RES_ERR_SYNTAX);
         ctx->block_state = BLK_NONE;
         ctx->skip_unit = 1;
         return false;
@@ -1378,7 +1471,7 @@ static void block_digit(viper_scpi_context_t *ctx, char c)
  * block). run_line() and split_params() apply the same rules to the stored
  * line: quotes, and blocks that start at a parameter boundary.
  */
-void viper_scpi_input_char(viper_scpi_context_t *ctx, char c)
+static void input_byte(viper_scpi_context_t *ctx, char c)
 {
     if (ctx->wait != VIPER_SCPI_WAIT_NONE && ctx->drop == DROP_NONE && c != '\n' &&
         !viper_scpi_is_space(c)) {
@@ -1416,7 +1509,7 @@ void viper_scpi_input_char(viper_scpi_context_t *ctx, char c)
         return;
     case BLK_HASH:
     case BLK_LENGTH:
-        if (c >= '0' && c <= '9') {
+        if (c >= '0' && c <= '9' && !viper_scpi_is_space(ctx->last)) {
             block_digit(ctx, c);
             return;
         }
@@ -1424,11 +1517,16 @@ void viper_scpi_input_char(viper_scpi_context_t *ctx, char c)
             finish_line(ctx); /* message ends inside the block header: -161 */
             return;
         }
-        if (c == '\r' || c == '\0') {
-            return; /* "#\r\n" and "#1\r\n" end like "#\n" and "#1\n" */
+        if (viper_scpi_is_space(c)) {
+            /* White space ends the header ("#1 5" is no block), but only
+             * white space up to the message end ("#1\r\n") still ends the
+             * message inside it, as "#1\n" does. */
+            store(ctx, c);
+            ctx->last = c;
+            return;
         }
         /* "#H..." etc. is ordinary text; an incomplete definite block
-         * ("#1;", "#2x") is reported by split_params(). */
+         * ("#1;", "#2x", "#1 x") is reported by split_params(). */
         ctx->block_state = BLK_NONE;
         break;
     default:
@@ -1471,6 +1569,29 @@ void viper_scpi_input_char(viper_scpi_context_t *ctx, char c)
     }
 }
 
+/*
+ * A stream handler cleared the device during this input call, in the
+ * message-exchange model: the transport discarded the rest of the message
+ * (USBTMC INITIATE_CLEAR), so what follows this call is a new message. The
+ * rest of the bytes handed over in the call were sent before the clear and
+ * are dropped. (In the stream model the sender does not know of the clear,
+ * so the rest of the message, block included, is dropped up to its end.)
+ */
+static bool cleared_in_call(viper_scpi_context_t *ctx)
+{
+    if (ctx->drop == DROP_CLEARED && queued(ctx)) {
+        input_reset(ctx);
+        return true;
+    }
+    return false;
+}
+
+void viper_scpi_input_char(viper_scpi_context_t *ctx, char c)
+{
+    input_byte(ctx, c);
+    (void)cleared_in_call(ctx);
+}
+
 size_t viper_scpi_input_until_busy(viper_scpi_context_t *ctx, const char *data, size_t len)
 {
     size_t i = 0;
@@ -1488,7 +1609,10 @@ size_t viper_scpi_input_until_busy(viper_scpi_context_t *ctx, const char *data, 
             if (ctx->wait != VIPER_SCPI_WAIT_NONE) {
                 break; /* busy: the caller holds the rest back */
             }
-            viper_scpi_input_char(ctx, data[i++]);
+            input_byte(ctx, data[i++]);
+        }
+        if (cleared_in_call(ctx)) {
+            return len;
         }
     }
     return i;
@@ -1565,8 +1689,8 @@ void viper_scpi_poll(viper_scpi_context_t *ctx)
         ctx->running = VIPER_SCPI_RUN_NONE;
         ctx->resumed = 0;
         callback_done(ctx, res);
-        if (ctx->wait != VIPER_SCPI_WAIT_NONE) {
-            return; /* deferred again */
+        if (ctx->wait != VIPER_SCPI_WAIT_NONE || !ctx->msg_started) {
+            return; /* deferred again, or the device was cleared */
         }
     }
     ctx->wait = VIPER_SCPI_WAIT_NONE;

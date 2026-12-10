@@ -72,6 +72,7 @@ static viper_scpi_result_t status_access(viper_scpi_context_t *ctx, unsigned reg
             viper_scpi_result_int(ctx, event);
             if (viper_scpi_reply_ok(ctx)) {
                 set->event = (uint16_t)(set->event & ~event); /* read clears it */
+                ctx->event_taken[reg] = (uint16_t)(ctx->event_taken[reg] | event);
                 viper_scpi_srq_update(ctx);
             }
         } else if (field == FIELD_CONDITION) {

@@ -410,7 +410,7 @@ static void test_block_errors(void)
 
 static void test_block_overrun_stays_in_sync(void)
 {
-    char big[VIPER_SCPI_BUFFER_SIZE + 128];
+    char big[(VIPER_SCPI_BUFFER_SIZE) + 128];
     size_t n = 0;
 
     fx_setup();

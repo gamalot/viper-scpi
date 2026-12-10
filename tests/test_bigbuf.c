@@ -4,7 +4,7 @@
 
 #include "test_util.h"
 
-#if VIPER_SCPI_BUFFER_SIZE != 65535
+#if (VIPER_SCPI_BUFFER_SIZE) != 65535
 #error "test_bigbuf is built with VIPER_SCPI_BUFFER_SIZE=65535"
 #endif
 
@@ -55,13 +55,13 @@ static const viper_scpi_config_t cfg = { .root = root, .write = out };
  * a message that fills the line buffer. */
 static void send_full(const char *head, const char *tail)
 {
-    static char msg[VIPER_SCPI_BUFFER_SIZE + 1];
+    static char msg[(VIPER_SCPI_BUFFER_SIZE) + 1];
     size_t h = strlen(head), t = strlen(tail);
 
     memcpy(msg, head, h);
-    memset(msg + h, ' ', VIPER_SCPI_BUFFER_SIZE - h - t);
-    memcpy(msg + VIPER_SCPI_BUFFER_SIZE - t, tail, t);
-    msg[VIPER_SCPI_BUFFER_SIZE] = '\n';
+    memset(msg + h, ' ', (VIPER_SCPI_BUFFER_SIZE) - h - t);
+    memcpy(msg + (VIPER_SCPI_BUFFER_SIZE) - t, tail, t);
+    msg[(VIPER_SCPI_BUFFER_SIZE)] = '\n';
     viper_scpi_input_buffer(&c, msg, sizeof msg);
 }
 

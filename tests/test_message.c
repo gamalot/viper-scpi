@@ -68,6 +68,36 @@ static viper_scpi_result_t cb_blklen(viper_scpi_context_t *ctx)
     return res;
 }
 
+/* POP?: removes the oldest error not yet reported, answers its code. */
+static viper_scpi_result_t cb_pop(viper_scpi_context_t *ctx)
+{
+    viper_scpi_result_int(ctx, viper_scpi_error_pop(ctx));
+    return VIPER_SCPI_RES_OK;
+}
+
+/* SPOLl?: writes a value, then takes a serial poll as a transport would
+ * while the callback services it. */
+static uint8_t s_poll;
+
+static viper_scpi_result_t cb_spoll(viper_scpi_context_t *ctx)
+{
+    viper_scpi_result_int(ctx, 7);
+    s_poll = viper_scpi_serial_poll(ctx);
+    return VIPER_SCPI_RES_OK;
+}
+
+/* CLEar?: clears the device (from a USB stack it services), then writes. */
+static int s_clear_calls;
+
+static viper_scpi_result_t cb_clear(viper_scpi_context_t *ctx)
+{
+    s_clear_calls++;
+    viper_scpi_result_int(ctx, 1);
+    viper_scpi_device_clear(ctx);
+    viper_scpi_result_int(ctx, 2);         /* belongs to the cleared reply */
+    return VIPER_SCPI_RES_OK;
+}
+
 static void on_trigger(viper_scpi_context_t *ctx)
 {
     (void)ctx;
@@ -80,6 +110,9 @@ static const viper_scpi_node_t q_root[] = {
     { "BIG", cb_big, NULL },
     { "STR", cb_str, NULL },
     { "BLKLen", cb_blklen, NULL },
+    { "POP", cb_pop, NULL },
+    { "SPOLl", cb_spoll, NULL },
+    { "CLEar", cb_clear, NULL },
     VIPER_SCPI_NODE_END
 };
 
@@ -640,6 +673,175 @@ static void test_indefinite_block_ends_at_nl_end(void)
     CHECK_INT(viper_scpi_error_count(&q), 0);
 }
 
+/* A query that clears what it reports takes it only with a reply that is
+ * delivered: a -321 later in the same message leaves it all for the next
+ * read, and so does a device clear. */
+static void test_clearing_queries_keep_data_for_dropped_reply(void)
+{
+    char buf[64];
+    int reads;
+
+    q_setup();
+    viper_scpi_error_push(&q, -222);                 /* ESR EXE */
+    viper_scpi_status_condition(&q, VIPER_SCPI_STATUS_QUES, 1, 1);
+    q_send("SYST:ERR?;*ESR?;:STAT:QUES?;:BIG?");       /* the reply overflows */
+    CHECK(!viper_scpi_output_pending(&q));
+    CHECK_INT(viper_scpi_error_count(&q), 2);
+    CHECK_INT(viper_scpi_error_pop(&q), -222);
+    CHECK_INT(viper_scpi_error_pop(&q), -321);
+    q_send("*ESR?;STAT:QUES?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "24;1\n");                       /* EXE, and DDE of the -321 */
+    q_send("*ESR?;STAT:QUES?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "0;0\n");
+
+    /* Delivered: several entries in one message, each reported once, and the
+     * count and EAV follow at once. */
+    viper_scpi_error_push(&q, -222);
+    viper_scpi_error_push(&q, -224);
+    q_send("SYST:ERR?;:SYST:ERR:COUN?;*STB?;:SYST:ERR?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "-222,\"Data out of range\";1;20;-224,\"Illegal parameter value\"\n");
+    CHECK_INT(viper_scpi_error_count(&q), 0);
+
+    /* The application pops past the reported entries; they stay reported. */
+    viper_scpi_error_push(&q, -200);
+    viper_scpi_error_push(&q, -222);
+    viper_scpi_error_push(&q, -224);
+    q_send("SYST:ERR?;:POP?;:SYST:ERR:COUN?;:BIG?");    /* dropped: -200 stays */
+    CHECK_INT(viper_scpi_error_count(&q), 3);
+    CHECK_INT(viper_scpi_error_pop(&q), -200);
+    CHECK_INT(viper_scpi_error_pop(&q), -224);
+    CHECK_INT(viper_scpi_error_pop(&q), -321);
+    viper_scpi_error_push(&q, -200);
+    viper_scpi_error_push(&q, -222);
+    q_send("SYST:ERR?;:POP?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "-200,\"Execution error\";-222\n");
+    CHECK_INT(viper_scpi_error_count(&q), 0);
+
+    /* *CLS after the query: cleared for good, also if the reply is dropped. */
+    viper_scpi_event_set(&q, VIPER_SCPI_ESR_OPC);
+    q_send("*ESR?;*CLS;BIG?");
+    CHECK_INT(viper_scpi_error_pop(&q), -321);
+    q_send("*ESR?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "8\n");                          /* only the -321's DDE */
+
+    /* A device clear drops the reply of a suspended message: the error it
+     * reported stays queued. */
+    viper_scpi_error_push(&q, -222);
+    viper_scpi_op_begin(&q);
+    q_send("SYST:ERR?;*WAI;*OPC?");
+    viper_scpi_device_clear(&q);
+    viper_scpi_op_end(&q);
+    CHECK_INT(viper_scpi_error_count(&q), 1);
+    CHECK_INT(viper_scpi_error_pop(&q), -222);
+}
+
+/* A full queue overwrites its newest entry with -350, also one already
+ * reported in the running message: -350 stays. */
+static void test_overflow_over_reported_entry(void)
+{
+    char buf[64];
+    int reads;
+
+    q_setup();
+    for (int i = 0; i < (VIPER_SCPI_ERROR_QUEUE_SIZE); i++) {
+        viper_scpi_error_push(&q, -200 - i);
+    }
+    viper_scpi_op_begin(&q);
+    q_send("SYST:ERR?;*WAI");
+    viper_scpi_error_push(&q, -100);                 /* queue still full */
+    viper_scpi_op_end(&q);
+    viper_scpi_poll(&q);
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "-200,\"Execution error\"\n");
+    CHECK_INT(viper_scpi_error_count(&q), (VIPER_SCPI_ERROR_QUEUE_SIZE) - 1);
+    for (int i = 1; i < (VIPER_SCPI_ERROR_QUEUE_SIZE) - 1; i++) {
+        CHECK_INT(viper_scpi_error_pop(&q), -200 - i);
+    }
+    CHECK_INT(viper_scpi_error_pop(&q), -350);
+}
+
+/* A serial poll taken while a callback runs does not report MAV for the
+ * reply being produced: it cannot be read yet. *STB? does. */
+static void test_serial_poll_while_running(void)
+{
+    char buf[64];
+    int reads;
+
+    q_setup();
+    q_send("SPOLl?");
+    CHECK_INT(s_poll & VIPER_SCPI_STB_MAV, 0);
+    CHECK_INT(viper_scpi_status_byte(&q) & VIPER_SCPI_STB_MAV, VIPER_SCPI_STB_MAV);
+    q_read_all(buf, sizeof buf, 64, &reads);
+    q_send("*OPC?;*STB?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "1;16\n");
+}
+
+/* A command callback that clears the device ends the message: the rest does
+ * not run, and nothing of the reply -- also what the callback writes after
+ * the clear -- is readable. */
+static void test_device_clear_from_callback(void)
+{
+    char buf[64];
+    int reads;
+
+    q_setup();
+    s_clear_calls = 0;
+    viper_scpi_error_push(&q, -222);
+    q_send("*OPC?;SYST:ERR?;:CLEar?;CLEar?;*OPC?");
+    CHECK_INT(s_clear_calls, 1);
+    CHECK(!viper_scpi_output_pending(&q));
+    CHECK_INT(viper_scpi_error_count(&q), 1);        /* its reply was dropped */
+    q_send("*OPC?");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "1\n");
+    CHECK_INT(viper_scpi_error_pop(&q), -222);
+}
+
+/* A '#' header ends at white space: "#1\r5..." is no block, while only
+ * white space up to the end still ends the message inside the header. */
+static void test_block_header_white_space(void)
+{
+    char buf[64];
+    int reads;
+
+    q_setup();
+    q_send("BLKL? #1\r5abcde");
+    CHECK(!viper_scpi_output_pending(&q));
+    CHECK_INT(viper_scpi_error_pop(&q), VIPER_SCPI_RES_ERR_INVALID_BLOCK);
+    viper_scpi_input_buffer(&q, "BLKL? #1\0" "5abcde", 15);
+    viper_scpi_end_of_message(&q);
+    CHECK_INT(viper_scpi_error_pop(&q), VIPER_SCPI_RES_ERR_INVALID_BLOCK);
+    q_send("*OPC?;BLKL? #1\r\n");                  /* cut short: nothing runs */
+    CHECK(!viper_scpi_output_pending(&q));
+    CHECK_INT(viper_scpi_error_pop(&q), VIPER_SCPI_RES_ERR_INVALID_BLOCK);
+    CHECK_INT(viper_scpi_error_count(&q), 0);
+    q_send("BLKL? #15abcde");
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "5\n");
+}
+
+/* A block must start a parameter, and expression data must be closed. */
+static void test_parameter_framing(void)
+{
+    char buf[64];
+    int reads;
+
+    q_setup();
+    q_send("BLKL? a #13x,y");                        /* no ',' before the block */
+    CHECK_INT(viper_scpi_error_pop(&q), VIPER_SCPI_RES_ERR_SYNTAX);
+    q_send("STR (@1,2;*OPC?");                       /* unclosed expression */
+    q_read_all(buf, sizeof buf, 64, &reads);
+    CHECK_STR(buf, "1\n");
+    CHECK_INT(viper_scpi_error_pop(&q), VIPER_SCPI_RES_ERR_SYNTAX);
+    CHECK_INT(viper_scpi_error_count(&q), 0);
+}
+
 int main(void)
 {
     test_queued_reply();
@@ -663,5 +865,11 @@ int main(void)
     test_blank_line_keeps_reply();
     test_indefinite_block_keeps_lf();
     test_indefinite_block_ends_at_nl_end();
+    test_clearing_queries_keep_data_for_dropped_reply();
+    test_overflow_over_reported_entry();
+    test_serial_poll_while_running();
+    test_device_clear_from_callback();
+    test_block_header_white_space();
+    test_parameter_framing();
     return test_summary("test_message");
 }

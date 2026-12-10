@@ -14,7 +14,6 @@ static viper_scpi_result_t cmd_idn(viper_scpi_context_t *ctx)
     viper_scpi_result_text(ctx, model);
     viper_scpi_result_text(ctx, serial);
     viper_scpi_result_text(ctx, firmware);
-    ctx->indefinite = 1; /* arbitrary ASCII response data: last in the reply */
     return VIPER_SCPI_RES_OK;
 }
 
@@ -41,9 +40,12 @@ static viper_scpi_result_t cmd_cls(viper_scpi_context_t *ctx)
 {
     viper_scpi_error_clear(ctx);
     ctx->esr = 0;
+    ctx->esr_taken = 0; /* cleared for good, whatever happens to the reply */
     ctx->opc_armed = 0; /* back to Operation Complete Command Idle State */
     ctx->status[VIPER_SCPI_STATUS_OPER].event = 0; /* SCPI: *CLS clears the */
     ctx->status[VIPER_SCPI_STATUS_QUES].event = 0; /* status event registers */
+    ctx->event_taken[VIPER_SCPI_STATUS_OPER] = 0;
+    ctx->event_taken[VIPER_SCPI_STATUS_QUES] = 0;
     viper_scpi_srq_update(ctx); /* so that a rise in the hook is a new request */
     if (ctx->cfg->clear != NULL) {
         ctx->cfg->clear(ctx);
@@ -79,7 +81,9 @@ static viper_scpi_result_t cmd_wai(viper_scpi_context_t *ctx)
 
 static viper_scpi_result_t cmd_stb(viper_scpi_context_t *ctx)
 {
-    viper_scpi_result_int(ctx, viper_scpi_status_byte(ctx));
+    /* MAV includes the part of this message's reply queued so far: IEEE
+     * 488.2 sees the output queue. */
+    viper_scpi_result_int(ctx, viper_scpi_stb(ctx, viper_scpi_output_queued(ctx)));
     return VIPER_SCPI_RES_OK;
 }
 
@@ -90,6 +94,7 @@ static viper_scpi_result_t cmd_esr(viper_scpi_context_t *ctx)
     viper_scpi_result_int(ctx, esr);
     if (viper_scpi_reply_ok(ctx)) {
         ctx->esr = (uint8_t)(ctx->esr & ~esr); /* reading clears what it reported */
+        ctx->esr_taken = (uint8_t)(ctx->esr_taken | esr);
     }
     return VIPER_SCPI_RES_OK;
 }
@@ -154,8 +159,8 @@ static const struct {
     { "TRG", cmd_trg, KIND_COMMAND, false },
 };
 
-viper_scpi_result_t viper_scpi_ieee488_dispatch(viper_scpi_context_t *ctx,
-                                                const char *name, size_t len)
+static viper_scpi_result_t common_dispatch(viper_scpi_context_t *ctx, const char *name,
+                                           size_t len)
 {
     /* The instrument's own table first: it may add or replace commands. */
     for (const viper_scpi_node_t *n = ctx->cfg->common; n != NULL && n->pattern != NULL; n++) {
@@ -181,4 +186,18 @@ viper_scpi_result_t viper_scpi_ieee488_dispatch(viper_scpi_context_t *ctx,
         return common_cmds[i].handler(ctx);
     }
     return VIPER_SCPI_RES_ERR_UNDEFINED_HEADER;
+}
+
+viper_scpi_result_t viper_scpi_ieee488_dispatch(viper_scpi_context_t *ctx,
+                                                const char *name, size_t len)
+{
+    viper_scpi_result_t res = common_dispatch(ctx, name, len);
+
+    /* IEEE 488.2 6.5.7.5.7: *IDN? answers arbitrary ASCII response data --
+     * also a replacement in the instrument's table -- so it ends the reply. */
+    if (res == VIPER_SCPI_RES_OK && viper_scpi_is_query(ctx) &&
+        viper_scpi_pattern_match("IDN", name, len)) {
+        ctx->indefinite = 1;
+    }
+    return res;
 }

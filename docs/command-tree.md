@@ -143,8 +143,11 @@ static const viper_scpi_node_t common[] = {
 ```
 
 It is searched before the built-in table, so an entry there also replaces a
-built-in command. Like the built-ins, these commands do not change the path
-for relative headers.
+built-in command (a replaced `*IDN?` still ends the reply: a later query of
+the message is -440). Like the built-ins, these commands do not change the
+path for relative headers. Each pattern is one plain mnemonic, compared with
+the whole name after `*`; brackets, a `#` suffix or a `:` make
+`viper_scpi_init()` return -102.
 
 ## Built-in SCPI commands
 

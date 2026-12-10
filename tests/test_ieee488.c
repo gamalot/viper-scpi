@@ -373,10 +373,14 @@ static void test_user_common_commands(void)
     fx_setup();
     (void)viper_scpi_init(&g_ctx, &cfg);
     fx_clear();
-    fx_send("*SAV 4;*opt?;*IDN?;*TST?;*CLS;*ESR?");
+    fx_send("*SAV 4;*opt?;*TST?;*CLS;*ESR?;*IDN?");
     CHECK_INT(s_saved, 4);
-    CHECK_STR(fx_out(), "GPIB,DIGIO;MINE;3;0\n");
+    CHECK_STR(fx_out(), "GPIB,DIGIO;3;0;MINE\n");
     CHECK_INT(s_clears, 1);
+    fx_clear();
+    fx_send("*IDN?;*OPT?");               /* the replacement ends the reply too */
+    CHECK_STR(fx_out(), "MINE\n");
+    CHECK_INT(viper_scpi_error_pop(&g_ctx), -440);
     fx_send("*SAV 10");
     CHECK_INT(viper_scpi_error_pop(&g_ctx), -222);
     fx_send("*RCL 1");                    /* neither table has it */

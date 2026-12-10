@@ -98,10 +98,11 @@ Rules:
 | --- | --- |
 | Block of the **first** command of a message, definite length, node in the table | streamed |
 | Anywhere else, an indefinite `#0` block, or a node not in the table | the ordinary line buffer (too large: -363) |
+| Parameters before the block break a rule (`,#9...`, a missing `,`, no room for the block) | -102 or -108, no handler call, the block skipped |
 | Message ends before the declared length | ABORT, then -161 |
 | `viper_scpi_device_clear()` or `viper_scpi_input_discard()` mid-block | ABORT, no error |
-| The handler itself calls `viper_scpi_device_clear()` (e.g. from a USB stack it services while it waits) | no ABORT, no error; the rest of the block and of the message is dropped, never executed |
-| A parameter after the block (`#14abcd,5`) | ABORT, -108, the rest of that command skipped (a `;` in a string or block there does not end it) |
+| The handler itself calls `viper_scpi_device_clear()` (e.g. from a USB stack it services while it waits), in any event | no ABORT, no error; the message is gone, never executed further. Message-exchange model: the rest of that input call is dropped, the next call starts a new message (the transport discarded the rest; feeding byte by byte, stop at the byte that cleared). Stream model: the rest of the block and of the message is dropped up to its end |
+| A parameter after the block (`#14abcd,5`) | ABORT, -108 (other text such as `#14abcd x`: -102), the rest of that command skipped (a `;` in a string or block there does not end it) |
 | BEGIN or DATA returns an error | queued; the rest of the block is skipped without further calls |
 | Commands after the streamed one (`MMEM:DATA ...;*OPC?`) | run normally, with the streamed command's path for relative headers |
 | A declared length above `SIZE_MAX` (16-bit `size_t`, e.g. MSP430, AVR) | -222, the block is skipped: BEGIN could not report its length |

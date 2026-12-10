@@ -184,6 +184,39 @@ static void test_unit_with_keywords(void)
     CHECK_NEAR(g_vlim, 5.0);
 }
 
+/* A unit table's own split() may return any multiplier. */
+static int s_split_exp3;
+
+static viper_scpi_result_t extreme_split(const viper_scpi_unit_t *list, const char *s, size_t n,
+                                         size_t *num, const viper_scpi_unit_t **unit, int *exp3)
+{
+    (void)list;
+    (void)s;
+    *num = n;
+    *unit = NULL;
+    *exp3 = s_split_exp3;
+    return VIPER_SCPI_RES_OK;
+}
+
+static void test_extreme_multiplier(void)
+{
+    static const viper_scpi_unit_t none[] = { { NULL, 0.0, 0 } };
+    const viper_scpi_unit_table_t table = { extreme_split, none };
+    double d = -1.0;
+
+    fx_setup();
+    fx_send("PARAMS 1.5");
+    s_split_exp3 = 2147483647;
+    CHECK_INT(num(&g_ctx, 0, &table, -HUGE_VAL, HUGE_VAL, 0.0, 0, &d, NULL),
+              VIPER_SCPI_RES_ERR_OUT_OF_RANGE);
+    s_split_exp3 = -2147483647 - 1;
+    CHECK_INT(num(&g_ctx, 0, &table, -HUGE_VAL, HUGE_VAL, 0.0, 0, &d, NULL), 0);
+    CHECK(d == 0.0);
+    s_split_exp3 = 1;
+    CHECK_INT(num(&g_ctx, 0, &table, -HUGE_VAL, HUGE_VAL, 0.0, 0, &d, NULL), 0);
+    CHECK_NEAR(d, 1500.0);
+}
+
 static void test_api_arguments(void)
 {
     double d = 0;
@@ -428,6 +461,7 @@ int main(void)
     test_plain_double_rejects_units();
     test_unit_with_keywords();
     test_api_arguments();
+    test_extreme_multiplier();
     test_custom_unit_table();
     test_prefix_is_exact();
     test_compound_unit_names();

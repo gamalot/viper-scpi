@@ -136,7 +136,7 @@ bool viper_scpi_item_match(const viper_scpi_pattern_item_t *item, const char *to
 
 int32_t viper_scpi_suffix(const viper_scpi_context_t *ctx, size_t index, int32_t default_value)
 {
-    if (index >= ctx->suffix_count || index >= VIPER_SCPI_MAX_SUFFIXES ||
+    if (index >= ctx->suffix_count || index >= (VIPER_SCPI_MAX_SUFFIXES) ||
         ctx->suffix[index] < 0) {
         return default_value;
     }

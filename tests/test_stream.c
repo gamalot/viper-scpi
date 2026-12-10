@@ -13,8 +13,8 @@ static int s_bad_bytes;
 static char s_name[16];
 static size_t s_params_at_begin;
 static int s_fail_at;          /* 1: fail BEGIN, 2: fail at first DATA, 3: fail
-                                  with detail, 4/5/6: device clear in DATA /
-                                  BEGIN / END */
+                                  with detail, 4/5/6/7: device clear in DATA /
+                                  BEGIN / END / ABORT */
 static int s_plain_calls;      /* the node's own callback */
 
 static uint8_t pattern_byte(uint32_t i)
@@ -67,6 +67,9 @@ static viper_scpi_result_t up_stream(viper_scpi_context_t *ctx, viper_scpi_strea
         return VIPER_SCPI_RES_OK;
     default:
         s_abort++;
+        if (s_fail_at == 7) {
+            viper_scpi_device_clear(ctx);   /* every time: no second ABORT */
+        }
         return VIPER_SCPI_RES_OK;
     }
 }
@@ -116,6 +119,26 @@ static const viper_scpi_config_t cfg_eom = {
     .output_size = sizeof s_out,
     .stream_nodes = streams,
     .options = VIPER_SCPI_OPT_EOM_MESSAGES,
+};
+
+static char s_written[64];
+static size_t s_written_len;
+
+static size_t stream_write(void *user, const char *data, size_t len)
+{
+    (void)user;
+    if (s_written_len + len < sizeof s_written) {
+        memcpy(s_written + s_written_len, data, len);
+        s_written_len += len;
+        s_written[s_written_len] = '\0';
+    }
+    return len;
+}
+
+static const viper_scpi_config_t cfg_stream_model = {
+    .root = root,
+    .write = stream_write,
+    .stream_nodes = streams,
 };
 
 static void setup_with(const viper_scpi_config_t *c)
@@ -189,7 +212,7 @@ static void send_block(const char *prefix, uint32_t len, uint32_t send_len, cons
 
 static void test_large_upload(void)
 {
-    const uint32_t len = 40u * VIPER_SCPI_BUFFER_SIZE + 17u;   /* ~5 KB */
+    const uint32_t len = 40u * (VIPER_SCPI_BUFFER_SIZE) + 17u;   /* ~5 KB */
 
     setup();
     srand(7);
@@ -440,14 +463,15 @@ static void test_eom_lf_after_stream_resets_path(void)
 }
 
 /* White space after a streamed block is a parameter boundary like anywhere
- * else: a block after it is lexed as a block, so its bytes never run. */
+ * else: a block after it is lexed as a block, so its bytes never run. Text
+ * after a block without a ',' is a syntax error, as in a buffered line. */
 static void test_block_after_streamed_block_is_lexed(void)
 {
     setup();
     viper_scpi_input_buffer(&q, "MMEM:UPL #13abc #19;MMEM:UPL\n", 29);
     CHECK_INT(s_abort, 1);
     CHECK_INT(s_plain_calls, 0);
-    CHECK_INT(viper_scpi_error_pop(&q), -108);
+    CHECK_INT(viper_scpi_error_pop(&q), -102);
     CHECK_INT(viper_scpi_error_count(&q), 0);
 }
 
@@ -488,6 +512,103 @@ static void test_device_clear_from_handler(void)
     CHECK_INT(viper_scpi_error_count(&q), 0);
 }
 
+/* A handler that clears the device in ABORT gets no second ABORT, and the
+ * cut message is gone: its header does not run again. */
+static void test_device_clear_in_abort(void)
+{
+    for (int how = 0; how < 4; how++) {
+        setup();
+        s_fail_at = 7;
+        if (how < 3) {
+            viper_scpi_input_buffer(&q, "MMEM:UPL #15ab", 14);
+        }
+        if (how == 0) {
+            viper_scpi_end_of_message(&q);        /* EOM before the length */
+        } else if (how == 1) {
+            viper_scpi_input_discard(&q);
+        } else if (how == 2) {
+            viper_scpi_device_clear(&q);
+        } else {
+            viper_scpi_input_buffer(&q, "MMEM:UPL #13abc x;MMEM:UPL\n", 27);
+        }
+        CHECK_INT(s_begin, 1);
+        CHECK_INT(s_abort, 1);
+        CHECK_INT(s_end, 0);
+        CHECK_INT(s_plain_calls, 0);
+        CHECK_INT(viper_scpi_error_count(&q), 0);
+        viper_scpi_end_of_message(&q);
+        CHECK_INT(s_plain_calls, 0);
+        viper_scpi_input_buffer(&q, "*OPC?\n", 6);
+        CHECK_STR(reply(), "1\n");
+        CHECK_INT(s_begin, 1);
+    }
+}
+
+/* Message-exchange model: a clear from the handler ends the input call; the
+ * next call is a new message, also with block bytes still outstanding (the
+ * transport discarded them). */
+static void test_device_clear_from_handler_next_call(void)
+{
+    for (int mode = 4; mode <= 5; mode++) {
+        for (int bytewise = 0; bytewise < 2; bytewise++) {
+            static const char hdr[] = "MMEM:UPL #210ab";
+            setup();
+            s_fail_at = mode;
+            /* Byte by byte, the transport stops at the byte that cleared:
+             * the length's last digit (BEGIN), or the first data byte. */
+            for (size_t i = 0; bytewise && i < (mode == 5 ? 13u : 14u); i++) {
+                viper_scpi_input_char(&q, hdr[i]);
+            }
+            if (!bytewise) {
+                viper_scpi_input_buffer(&q, hdr, sizeof hdr - 1);
+            }
+            s_fail_at = 0;
+            viper_scpi_input_buffer(&q, "*OPC?\n", 6);
+            CHECK_STR(reply(), "1\n");
+            CHECK_INT(s_plain_calls, 0);
+            CHECK_INT(viper_scpi_error_count(&q), 0);
+        }
+    }
+
+    /* Stream model: the sender knows nothing of the clear, so the rest of
+     * the block and of the message is dropped up to its end. */
+    s_written_len = 0;
+    setup_with(&cfg_stream_model);
+    s_fail_at = 4;
+    viper_scpi_input_buffer(&q, "MMEM:UPL #210ab", 15);
+    viper_scpi_input_buffer(&q, "cdefghij;*OPC?\n", 16);
+    CHECK_STR(s_written, "");
+    viper_scpi_input_buffer(&q, "*OPC?\n", 6);
+    CHECK_STR(s_written, "1\n");
+    CHECK_INT(viper_scpi_error_count(&q), 0);
+}
+
+/* The parameters before a streamed block follow the rules of a buffered
+ * line; a bad one skips the block (however large) and fails the unit. */
+static void test_parameters_before_block(void)
+{
+    static const struct {
+        const char *prefix;
+        int code;
+    } cases[] = {
+        { "MMEM:UPL ,", -102 },                     /* empty parameter */
+        { "MMEM:UPL a ", -102 },                    /* no ',' before the block */
+        { "MMEM:UPL a,,", -102 },
+        { "MMEM:UPL (1,", -102 },                   /* unclosed expression */
+        { "MMEM:UPL 1,2,3,4,5,6,7,8,", -108 },      /* no room for the block */
+        { "MMEM:UPL 1,2,3,4,5,6,7,", 0 },
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        setup();
+        send_block(cases[i].prefix, 500, 500, ";*OPC?\n");
+        CHECK_INT(s_begin, cases[i].code == 0 ? 1 : 0);
+        CHECK_STR(reply(), cases[i].code == 0 ? "500;1\n" : "1\n");
+        CHECK_INT(viper_scpi_error_pop(&q), cases[i].code);
+        CHECK_INT(viper_scpi_error_count(&q), 0);
+    }
+}
+
 int main(void)
 {
     test_large_upload();
@@ -506,5 +627,8 @@ int main(void)
     test_eom_lf_after_stream_resets_path();
     test_block_after_streamed_block_is_lexed();
     test_device_clear_from_handler();
+    test_device_clear_in_abort();
+    test_device_clear_from_handler_next_call();
+    test_parameters_before_block();
     return test_summary("test_stream");
 }

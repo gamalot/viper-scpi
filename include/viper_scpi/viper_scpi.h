@@ -30,8 +30,10 @@ extern "C" {
  * library's -- the library and the application were compiled with different
  * VIPER_SCPI_* limits (or headers of another version); @p ctx is then left
  * untouched instead of being overrun. Returns SYNTAX if a pattern in
- * cfg->root or cfg->common is malformed (nested or unclosed brackets, an
- * empty mnemonic): @p ctx is initialised, but that node never matches.
+ * cfg->root is malformed (nested or unclosed brackets, an empty mnemonic), or
+ * one in cfg->common is not a single plain mnemonic (no brackets, '#' or
+ * ':'): @p ctx is initialised, but that node never matches. A tree may lead
+ * back to a list above it; each list is checked once on each path.
  */
 #define viper_scpi_init(ctx, cfg) \
     viper_scpi_init_sized((ctx), (cfg), sizeof(viper_scpi_context_t))
@@ -71,7 +73,12 @@ void viper_scpi_end_of_message(viper_scpi_context_t *ctx);
  * Device clear (IEEE 488.2 DCL/SDC, USBTMC INITIATE_CLEAR, VXI-11
  * device_clear): drop a partly received message, the compound-header path
  * and any queued response. Status registers and the error queue are left
- * alone, as 488.2 requires; MAV clears because the queue is now empty.
+ * alone, as 488.2 requires; MAV clears because the queue is now empty. What
+ * SYSTem:ERRor?, *ESR? or STATus:...:EVENt? of a message not yet complete
+ * reported stays, as its reply is dropped. A command callback or stream
+ * handler may call it (e.g. from a USB stack it services): the message ends
+ * there, its later commands do not run, and what the callback writes after
+ * the call is dropped.
  */
 void viper_scpi_device_clear(viper_scpi_context_t *ctx);
 
@@ -80,7 +87,12 @@ void viper_scpi_device_clear(viper_scpi_context_t *ctx);
  * response, the status registers and the error queue are kept. For a
  * transport discarding input on its own (USBTMC INITIATE_ABORT_BULK_OUT or
  * CLEAR_FEATURE on bulk OUT, a VXI-11 link abort) while the controller may
- * still read a reply. viper_scpi_device_clear() includes it.
+ * still read a reply. viper_scpi_device_clear() includes it. A message whose
+ * first command streams a block (see viper_scpi_stream_node_t) is executing
+ * from the end of the block's length on: it has already ended an unread
+ * reply (-410), and its handler gets ABORT. A message that is executing or
+ * suspended is not partly received: from a command callback, or while
+ * viper_scpi_busy(), only input refused meanwhile is dropped.
  */
 void viper_scpi_input_discard(viper_scpi_context_t *ctx);
 
@@ -277,7 +289,10 @@ void viper_scpi_error_push_info(viper_scpi_context_t *ctx, viper_scpi_result_t c
  */
 viper_scpi_result_t viper_scpi_fail(viper_scpi_context_t *ctx, viper_scpi_result_t code,
                                     const char *detail);
-/** Remove the oldest error; returns 0 if the queue is empty. */
+/** Remove the oldest error; returns 0 if the queue is empty. Entries that
+ *  SYSTem:ERRor? reported in the message being executed are not counted or
+ *  returned here: they leave the queue when its reply is complete (and stay
+ *  for the next SYSTem:ERRor? if the reply is dropped, -321). */
 viper_scpi_result_t viper_scpi_error_pop(viper_scpi_context_t *ctx);
 /** viper_scpi_error_pop() that also returns the entry's detail (or NULL). */
 viper_scpi_result_t viper_scpi_error_pop_info(viper_scpi_context_t *ctx, const char **info);
@@ -349,8 +364,11 @@ bool viper_scpi_resumed(const viper_scpi_context_t *ctx);
 /** Set Event Status Register bits (e.g. VIPER_SCPI_ESR_URQ). */
 void viper_scpi_event_set(viper_scpi_context_t *ctx, uint8_t mask);
 /** Current status byte, including QUES (bit 3), EAV, MAV (message-exchange
- *  model), ESB, MSS and OPER (bit 7). PON is set in the ESR by
- *  viper_scpi_init(). */
+ *  model: a complete reply waits to be read), ESB, MSS and OPER (bit 7). PON
+ *  is set in the ESR by viper_scpi_init(). *STB? also counts the part of its
+ *  own message's reply queued so far in MAV, as IEEE 488.2 sees the output
+ *  queue; this function and viper_scpi_serial_poll() do not, as that part
+ *  cannot be read yet. */
 uint8_t viper_scpi_status_byte(const viper_scpi_context_t *ctx);
 
 /**

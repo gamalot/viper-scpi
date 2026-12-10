@@ -9,7 +9,7 @@ and writes responses through a function pointer you provide.
 
 - No `malloc`/`free`, no RTOS, no blocking or polling.
 - Command tree lives in `const` data (Flash); the parser context is one static
-  struct (about 470 bytes with the default limits, well under 2 KB).
+  struct (about 370 bytes on Cortex-M with the default limits, well under 2 KB).
 - Builds warning-free with `-Wall -Wextra -Wpedantic` (GCC and Clang).
 
 **Guides:** [docs/](docs/README.md) -- getting started, the command tree,
@@ -153,7 +153,9 @@ What changes in this mode:
 
 `viper_scpi_device_clear()` drops a partly received message, the
 compound-header path and the queued reply; the status registers and the error
-queue are kept, as 488.2 requires of DCL/SDC.
+queue are kept, as 488.2 requires of DCL/SDC. A callback may call it (a USB
+stack it services gets INITIATE_CLEAR): the message ends there, and its later
+commands do not run.
 
 ## SCPI STATus subsystem
 
@@ -419,17 +421,24 @@ the transport's packets). The rules:
 
 - Only a definite-length block of the **first command of a program message**
   streams; parameters before it (`MMEM:DATA 'file.bin',#9...`) are readable at
-  BEGIN. Elsewhere, indefinite blocks and nodes not in the table use the line
-  buffer as before (a block that does not fit is still `-363`).
+  BEGIN. They follow the rules of a buffered line (`-102` for `,#9...` or a
+  missing `,`, `-108` with no room left for the block): the block is then
+  skipped without a call. Elsewhere, indefinite blocks and nodes not in the
+  table use the line buffer as before (a block that does not fit is still
+  `-363`).
 - Commands after the streamed one in the same message run normally, with its
   path like after any command (`MMEM:DATA ...;DATA ...` is `MMEM:DATA` twice;
   only the first streams).
 - End of message before the declared length: ABORT, then `-161`.
   `viper_scpi_device_clear()` and `viper_scpi_input_discard()` mid-block:
   ABORT, no error.
-- A parameter after the block: ABORT, `-108`, and the rest of that command is
-  skipped -- strings and blocks in it included, so a `;` inside them does not
-  start a command; later commands still run.
+- A parameter after the block: ABORT, `-108` (other text: `-102`), and the
+  rest of that command is skipped -- strings and blocks in it included, so a
+  `;` inside them does not start a command; later commands still run.
+- The handler may call `viper_scpi_device_clear()`, in any event: no ABORT
+  for it, no error. In the message-exchange model the rest of that input call
+  is dropped and the next one starts a new message (the transport discarded
+  the rest); in the stream model the rest of the message is dropped.
 - A non-zero return from BEGIN or DATA is queued and the rest of the block is
   skipped without further calls. END may write responses; in the
   message-exchange model they are readable once the whole message is done.
@@ -502,7 +511,8 @@ different `VIPER_SCPI_*` limits. Define the limits identically for both. (It
 is a macro passing `sizeof(viper_scpi_context_t)` to
 `viper_scpi_init_sized()`; `(viper_scpi_init)(ctx, cfg)` is the plain
 function.) It returns `-102` if a pattern in `cfg.root` or `cfg.common` is
-malformed; the context is then initialised, but that node never matches.
+malformed (in `cfg.common`, anything but one plain mnemonic); the context is
+then initialised, but that node never matches.
 
 `viper_scpi_input_char()` / `viper_scpi_input_buffer()` accumulate a line and
 execute it on `\n`. CR, NUL, tab and the other control bytes are white space

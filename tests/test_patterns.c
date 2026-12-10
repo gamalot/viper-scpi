@@ -144,6 +144,34 @@ static viper_scpi_result_t init_with(const viper_scpi_node_t *root,
     return viper_scpi_init(&c, &cfg);
 }
 
+/* A cyclic tree: every node leads back to the list. init() checks each list
+ * once per path, not once per way to reach it. */
+static const viper_scpi_node_t s_cycle[9];
+static const viper_scpi_node_t s_cycle[9] = {
+    { "A", cb_none, s_cycle }, { "B", cb_none, s_cycle }, { "C", cb_none, s_cycle },
+    { "D", cb_none, s_cycle }, { "E", cb_none, s_cycle }, { "F", cb_none, s_cycle },
+    { "G", cb_none, s_cycle }, { "H", cb_none, s_cycle }, VIPER_SCPI_NODE_END
+};
+static const viper_scpi_node_t s_cycle_bad[3];
+static const viper_scpi_node_t s_cycle_inner[3] = {
+    { "X", cb_none, s_cycle_bad }, { "Y", cb_none, s_cycle_bad }, VIPER_SCPI_NODE_END
+};
+static const viper_scpi_node_t s_cycle_bad[3] = {
+    { "P", cb_none, s_cycle_inner }, { "Q[", cb_none, s_cycle_inner }, VIPER_SCPI_NODE_END
+};
+
+static void test_init_cyclic_tree(void)
+{
+    viper_scpi_config_t cfg = { .root = s_cycle };
+    viper_scpi_context_t c;
+
+    CHECK_INT(viper_scpi_init(&c, &cfg), VIPER_SCPI_RES_OK);
+    viper_scpi_input_buffer(&c, "A:B:C\n", 6);
+    CHECK_INT(viper_scpi_error_count(&c), 0);
+    cfg.root = s_cycle_inner;
+    CHECK_INT(viper_scpi_init(&c, &cfg), VIPER_SCPI_RES_ERR_SYNTAX);
+}
+
 static void test_init_reports_malformed_patterns(void)
 {
     static const viper_scpi_node_t leaf_ok[] = { { "LEAF", cb_none, NULL }, VIPER_SCPI_NODE_END };
@@ -172,6 +200,15 @@ static void test_init_reports_malformed_patterns(void)
     CHECK_INT(init_with(empty, NULL), VIPER_SCPI_RES_ERR_SYNTAX);
     CHECK_INT(init_with(deep_bad, NULL), VIPER_SCPI_RES_ERR_SYNTAX);
     CHECK_INT(init_with(good, common_bad), VIPER_SCPI_RES_ERR_SYNTAX);
+    {
+        /* A common command is one plain mnemonic: the name after '*' is
+         * compared with the whole pattern. */
+        static const char *const bad[] = { "[SAV]", "RCL#", "A:B", "*SAV", "" };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            const viper_scpi_node_t common[] = { { bad[i], cb_none, NULL }, VIPER_SCPI_NODE_END };
+            CHECK_INT(init_with(good, common), VIPER_SCPI_RES_ERR_SYNTAX);
+        }
+    }
 
     /* The context is initialised all the same; the bad node never matches. */
     CHECK_INT(viper_scpi_init(&c, &cfg), VIPER_SCPI_RES_ERR_SYNTAX);
@@ -234,12 +271,12 @@ static void test_more_suffixes_than_recorded(void)
     (void)viper_scpi_init(&c, &cfg);
     viper_scpi_input_buffer(&c, "A1:B2:C3:D4:E5:LEAF?\n", 21);
     CHECK_INT(viper_scpi_error_pop(&c), 0);
-    CHECK_STR(deep_out, VIPER_SCPI_MAX_SUFFIXES == 4 ? "1,2,3,4,0,0\n" : deep_out);
+    CHECK_STR(deep_out, (VIPER_SCPI_MAX_SUFFIXES) == 4 ? "1,2,3,4,0,0\n" : deep_out);
     deep_len = 0;
     deep_out[0] = '\0';
     viper_scpi_input_buffer(&c, "P1:Q2:R3:S4?\n", 13);
     CHECK_INT(viper_scpi_error_pop(&c), 0);
-    CHECK_STR(deep_out, VIPER_SCPI_MAX_SUFFIXES == 4 ? "1,2,3,4,0,0\n" : deep_out);
+    CHECK_STR(deep_out, (VIPER_SCPI_MAX_SUFFIXES) == 4 ? "1,2,3,4,0,0\n" : deep_out);
 }
 
 int main(void)
@@ -251,6 +288,7 @@ int main(void)
     test_relative_path_after_multi_mnemonic();
     test_malformed_patterns_never_match();
     test_init_reports_malformed_patterns();
+    test_init_cyclic_tree();
     test_existing_single_item_forms_still_work();
     test_more_suffixes_than_recorded();
     return test_summary("test_patterns");

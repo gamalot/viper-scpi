@@ -91,10 +91,14 @@ with `SYSTem:ERRor?` (`<code>,"<text>"`; `0,"No error"` when empty).
 becomes `-350,"Queue overflow"`, as the standard requires. `*CLS` empties it.
 
 `SYSTem:ERRor?`, `*ESR?` and `STATus:...:EVENt?` clear what they report only
-once their reply was written (stream model) or queued (message-exchange
-model). If the reply is cut short -- a `write` that takes less, or a reply
-larger than `output_size` -- the entry or the register bits stay for the next
-read, next to the -321.
+for a reply that reaches the controller whole. If any of the message's reply
+is dropped -- a `write` that takes less, a reply larger than `output_size`
+(also when a later query of the same message overflows it), or a device clear
+before the message ends -- the entry or the register bits stay for the next
+read, next to the -321. Within one message each `SYSTem:ERRor?` reports the
+next entry, and `SYSTem:ERRor:COUNt?`, EAV and `viper_scpi_error_count()`
+leave out the ones reported; they leave the queue when the reply is complete.
+`*CLS` clears for good, whatever happens to the reply.
 
 From C:
 
@@ -161,15 +165,15 @@ never a stack buffer.
 | Code | Text | Raised by the library when |
 | --- | --- | --- |
 | -100 | Command error | (for your use) |
-| -102 | Syntax error | malformed header or parameter list, unterminated string |
+| -102 | Syntax error | malformed header or parameter list, unterminated string or parenthesis, a block that does not start a parameter (`a #13xyz`), text after a block |
 | -104 | Data type error | a parameter of the wrong kind |
-| -108 | Parameter not allowed | too many parameters; a parameter after a streamed block |
+| -108 | Parameter not allowed | too many parameters (a streamed block counts); a parameter after a streamed block |
 | -109 | Missing parameter | a required parameter is absent |
 | -112 | Program mnemonic too long | more than `VIPER_SCPI_MAX_RECURSION_DEPTH` (8) mnemonics in a header, the inherited path included (with `VIPER_SCPI_OPT_RELATIVE_FALLBACK` the header is then tried from the root) |
 | -113 | Undefined header | no such command, or the wrong form (query/command) |
 | -114 | Header suffix out of range | (for your callbacks) |
 | -131 | Invalid suffix | unknown or disallowed unit |
-| -160 / -161 | Block data error / Invalid block data | a message ended inside a block (after its `#`, in its length or data); a lone `#` before `;`, `,` or whitespace; an incomplete definite block (`#1;`) |
+| -160 / -161 | Block data error / Invalid block data | a message ended inside a block (after its `#`, in its length or data); a lone `#` before `;`, `,` or whitespace; an incomplete definite block (`#1;`, `#1 5`) |
 | -200 | Execution error | (for your use) |
 | -220 | Parameter error | invalid arguments to a parser (a programming error) |
 | -222 | Data out of range | a number outside its range |
@@ -180,7 +184,8 @@ never a stack buffer.
 | -400 | Query error | a second generated block in one reply |
 | -410 | Query INTERRUPTED | a new message over an unread reply |
 | -420 | Query UNTERMINATED | (pushed by the transport) a read with nothing queued |
-| -440 | Query UNTERMINATED after indefinite response | a query after `*IDN?` in the same message (IEEE 488.2 6.5.7.5.7); it is not answered |
+| -440 | Query UNTERMINATED after indefinite response | a query after `*IDN?` (also one in `cfg.common`) in the same message (IEEE 488.2 6.5.7.5.7); it is not answered |
+| -500 / -600 / -700 / -800 | Power on / User request / Request control / Operation complete | (for your use: the SCPI-99 event classes) |
 
 What these usually mean when they show up unexpectedly: see
 [Troubleshooting](troubleshooting.md).

@@ -134,12 +134,21 @@ static void canonical_number(const char *s, size_t n, int exp3, char *dst)
     size_t i = 0;
     size_t w = 0;
     size_t kept = 0;
-    long dexp = 3L * exp3; /* value = <kept digits> * 10^(dexp + exponent) */
+    long dexp; /* value = <kept digits> * 10^(dexp + exponent) */
     long e = 0;
     bool point = false;
     bool sticky = false;
     bool eneg = false;
 
+    /* A unit table's own split() may return any multiplier: beyond 10^+-3000
+     * every double is 0 or infinity already, and the exponent written below
+     * keeps to 7 digits. */
+    if (exp3 > 1000) {
+        exp3 = 1000;
+    } else if (exp3 < -1000) {
+        exp3 = -1000;
+    }
+    dexp = 3L * exp3;
     if (i < n && (s[i] == '+' || s[i] == '-')) {
         if (s[i] == '-') {
             dst[w++] = '-';

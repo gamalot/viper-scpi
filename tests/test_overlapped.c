@@ -36,8 +36,22 @@ static viper_scpi_result_t cb_meas(viper_scpi_context_t *ctx)
     return VIPER_SCPI_RES_OK;
 }
 
+/* Deferred, and clears the device when resumed (a USB stack it services). */
+static viper_scpi_result_t cb_clear_meas(viper_scpi_context_t *ctx)
+{
+    if (!viper_scpi_resumed(ctx)) {
+        viper_scpi_op_begin(ctx);
+        viper_scpi_defer(ctx);
+        return VIPER_SCPI_RES_OK;
+    }
+    viper_scpi_device_clear(ctx);
+    viper_scpi_result_int(ctx, 99);   /* part of the cleared reply */
+    return VIPER_SCPI_RES_OK;
+}
+
 static const viper_scpi_node_t root[] = {
     { "MEASure#", cb_meas, NULL },
+    { "CLRMeas", cb_clear_meas, NULL },
     { "STARt", cb_start, NULL },
     { "COUNt", cb_count, NULL },
     VIPER_SCPI_NODE_END
@@ -396,6 +410,22 @@ static void test_deferred_query(void)
     CHECK(!viper_scpi_resumed(&q));
 }
 
+/* A deferred command that clears the device when it is resumed: the rest of
+ * its message does not run, and nothing of its reply is readable. */
+static void test_device_clear_when_resumed(void)
+{
+    setup();
+    send("COUN?;CLRM?;COUN?");
+    viper_scpi_op_end(&q);
+    viper_scpi_poll(&q);
+    CHECK_INT(s_count_calls, 1);
+    CHECK(!viper_scpi_busy(&q));
+    CHECK_STR(reply(), "");
+    send("COUN?");
+    CHECK_STR(reply(), "2\n");
+    CHECK_INT(viper_scpi_error_count(&q), 0);
+}
+
 /* More than 255 operations pending at once are still counted. */
 static void test_many_operations(void)
 {
@@ -436,5 +466,6 @@ int main(void)
     test_discard_while_suspended();
     test_deferred_query();
     test_many_operations();
+    test_device_clear_when_resumed();
     return test_summary("test_overlapped");
 }

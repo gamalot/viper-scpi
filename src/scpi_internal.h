@@ -87,12 +87,18 @@ viper_scpi_result_t viper_scpi_call_command(viper_scpi_context_t *ctx,
 void viper_scpi_queue_result(viper_scpi_context_t *ctx, viper_scpi_result_t res);
 
 /** The reply so far was written or queued: a query that clears what it
- *  reports (*ESR?, SYSTem:ERRor?, STATus:...:EVENt?) may clear it now. If the
- *  reply was cut short (-321), the data stays for the next read. */
+ *  reports (*ESR?, SYSTem:ERRor?, STATus:...:EVENt?) may take it now, noting
+ *  what it took in err_taken, esr_taken or event_taken. If the reply was cut
+ *  short (-321), the data stays for the next read. */
 static inline bool viper_scpi_reply_ok(const viper_scpi_context_t *ctx)
 {
     return ctx->out_overflow == 0;
 }
+
+/** The response message ended: if it was @p delivered whole, the error
+ *  entries SYSTem:ERRor? reported are removed; if not (-321, device clear),
+ *  the ESR and event bits the queries cleared are set again. */
+void viper_scpi_reply_done(viper_scpi_context_t *ctx, bool delivered);
 
 /** STATus subtree, hooked into the built-in root. */
 extern const viper_scpi_node_t viper_scpi_status_children[];
@@ -105,8 +111,20 @@ void viper_scpi_status_preset(viper_scpi_context_t *ctx);
  *  produced by the executing message. */
 bool viper_scpi_output_queued(const viper_scpi_context_t *ctx);
 
+/** The status byte, with MAV as given. */
+uint8_t viper_scpi_stb(const viper_scpi_context_t *ctx, bool mav);
+
+/* For functions called from many places and never in a hot path: one copy
+ * also at -O2, where GCC and Clang would inline a small one into every
+ * caller. */
+#if defined(__GNUC__)
+#define VIPER_SCPI_NOINLINE __attribute__((noinline))
+#else
+#define VIPER_SCPI_NOINLINE
+#endif
+
 /** Re-evaluate the service-request condition and latch a rising edge. Call
  *  after anything that can change the status byte or SRE. */
-void viper_scpi_srq_update(viper_scpi_context_t *ctx);
+VIPER_SCPI_NOINLINE void viper_scpi_srq_update(viper_scpi_context_t *ctx);
 
 #endif /* VIPER_SCPI_INTERNAL_H */

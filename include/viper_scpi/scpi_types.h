@@ -223,17 +223,27 @@ typedef enum {
     VIPER_SCPI_STREAM_DATA,  /**< len bytes of the block at data */
     VIPER_SCPI_STREAM_END,   /**< Block and command complete; results allowed */
     VIPER_SCPI_STREAM_ABORT  /**< Cut short (EOM, device clear, input discard,
-                                  or a parameter after the block) */
+                                  or text after the block) */
 } viper_scpi_stream_event_t;
 
 /**
  * Receives a definite-length block in chunks, for blocks larger than the line
- * buffer (MMEM:DATA, TRAC:DATA). A non-zero return from BEGIN, DATA or END is
- * pushed to the error queue (unless viper_scpi_fail() queued it); after one
- * from BEGIN or DATA the rest of the block is skipped and the handler is not
- * called again for it. ABORT's return value is ignored. A handler may call
- * viper_scpi_device_clear(): it gets no ABORT for that, and the rest of the
- * block and of the message is dropped.
+ * buffer (MMEM:DATA, TRAC:DATA). The parameters before the block follow the
+ * rules of a buffered line (a ',' before the block, room for it among
+ * VIPER_SCPI_MAX_PARAMS); if they break one, the error is queued, the handler
+ * is not called and the block is skipped. A non-zero return from BEGIN, DATA
+ * or END is pushed to the error queue (unless viper_scpi_fail() queued it);
+ * after one from BEGIN or DATA the rest of the block is skipped and the
+ * handler is not called again for it. ABORT's return value is ignored.
+ *
+ * A handler may call viper_scpi_device_clear() (from ABORT too): it gets no
+ * ABORT for that, and the message is gone. In the message-exchange model
+ * (cfg.output_buffer) the transport discards the rest of the message, so the
+ * rest of the bytes handed over in the input call that ran the handler is
+ * dropped, and the next call starts a new message; a transport feeding byte
+ * by byte stops at the byte that cleared. In the stream model the sender
+ * knows nothing of the clear: the rest of the block and of the message is
+ * dropped up to the message end.
  */
 typedef viper_scpi_result_t (*viper_scpi_block_stream_t)(viper_scpi_context_t *ctx,
                                                          viper_scpi_stream_event_t event,
@@ -296,8 +306,10 @@ typedef struct {
                                                        built-in texts */
     uint32_t options;              /**< VIPER_SCPI_OPT_* leniencies */
     /** The instrument's own common commands (*SAV, *RCL, *OPT?, *CAL?,
-     *  ...): nodes whose patterns are the names without '*', e.g. "SAV".
-     *  Searched before the built-in ones, so an entry here replaces one. */
+     *  ...): nodes whose patterns are the names without '*', one plain
+     *  mnemonic each, e.g. "SAV". Searched before the built-in ones, so an
+     *  entry here replaces one; a replaced *IDN? still ends the reply
+     *  (a later query of the message is -440). */
     const viper_scpi_node_t *common;
     viper_scpi_reset_t clear;      /**< Called by *CLS after the library's
                                         status data is cleared (clear your
@@ -368,7 +380,12 @@ struct viper_scpi_context_s {
     uint8_t unit_has_output;
     uint8_t err_head;
     uint8_t err_count;
+    uint8_t err_taken;     /**< Oldest entries SYSTem:ERRor? reported in the
+                                running message: removed when its reply is
+                                complete, kept if the reply is dropped */
     uint8_t esr;
+    uint8_t esr_taken;     /**< ESR bits *ESR? cleared in the running message:
+                                set again if its reply is dropped */
     uint8_t ese;
     uint8_t sre;
     uint8_t srq_prev;      /**< Service-request summary at the last check */
@@ -397,6 +414,7 @@ struct viper_scpi_context_s {
                                              re-run after viper_scpi_defer() */
     viper_scpi_block_stream_t stream;   /**< Handler of the block being streamed */
     viper_scpi_status_set_t status[2];  /**< OPERation, QUEStionable */
+    uint16_t event_taken[2];            /**< As esr_taken, for STATus:...:EVENt? */
 };
 
 #ifdef __cplusplus
